@@ -6,31 +6,29 @@
 
 配置文件默认位于 `~/.config/ssh-mux/hosts.conf`，可通过环境变量 `SSH_MUX_CONFIG` 更改（`Windows` 下的转发方式见 [Windows 说明](windows.md)）。优先使用 `host add` 和 `host remove` 管理主机，也可以手动编辑文件。
 
-下面的地址和登录信息都是示例。将 `S` 设为本技能目录中 `ssh-mux.sh` 的实际路径；`Windows` 没有 `bash` 时改用 `ssh-mux.bat`：
+下面的地址和登录信息都是示例，`<技能目录>` 指代本技能目录的实际绝对路径；`Windows` 没有 `bash` 时改用 `ssh-mux.bat`（写法见 [Windows 说明](windows.md)）：
 
 ```bash
-S=/path/to/ssh-persistent/ssh-mux.sh
-
 # 直接连接，db 是主机别名
-$S host add db --host 7.7.7.7 --user root --password 'xxx'
+"<技能目录>/ssh-mux.sh" host add db --host 7.7.7.7 --user root --password 'xxx'
 
 # 标准跳板机：先添加 jump，再添加通过 jump 访问的 web
-$S host add jump --host 5.5.5.5 --port 2222 --user jump --password 'xxx'
-$S host add web --host 6.6.6.6 --user root --password 'xxx' \
+"<技能目录>/ssh-mux.sh" host add jump --host 5.5.5.5 --port 2222 --user jump --password 'xxx'
+"<技能目录>/ssh-mux.sh" host add web --host 6.6.6.6 --user root --password 'xxx' \
         --via jump --via-mode jump
 
 # 堡垒机：通过登录名指定目标 IP
-$S host add bastion --host 2.2.2.2 --user T123456 \
+"<技能目录>/ssh-mux.sh" host add bastion --host 2.2.2.2 --user T123456 \
         --password 'xxx' --routing username
-$S host add A --host 3.3.3.3 --user root --password 'xxx' \
+"<技能目录>/ssh-mux.sh" host add A --host 3.3.3.3 --user root --password 'xxx' \
         --via bastion --via-mode shell
 
 # 从 A 继续登录 B
-$S host add B --host 4.4.4.4 --user root --password 'xxx' \
+"<技能目录>/ssh-mux.sh" host add B --host 4.4.4.4 --user root --password 'xxx' \
         --via A --via-mode shell
 
-$S list
-$S host remove B
+"<技能目录>/ssh-mux.sh" list
+"<技能目录>/ssh-mux.sh" host remove B
 ```
 
 ### 密钥登录
@@ -39,7 +37,7 @@ $S host remove B
 
 ```bash
 # 直连，使用密钥
-$S host add db --host 7.7.7.7 --user root
+"<技能目录>/ssh-mux.sh" host add db --host 7.7.7.7 --user root
 ```
 
 配置里没有密钥路径字段。本机发起的连接使用本机 `ssh` 的默认密钥，来源有三处：
@@ -72,12 +70,12 @@ $S host add db --host 7.7.7.7 --user root
 
 ```bash
 # db 经 HTTP 代理直连；proxy_user/proxy_password 可省略
-$S host add db --host 7.7.7.7 --user root --password 'xxx' \
+"<技能目录>/ssh-mux.sh" host add db --host 7.7.7.7 --user root --password 'xxx' \
         --proxy http --proxy-host proxy.corp.example --proxy-port 8080 \
         --proxy-user 'account' --proxy-password 'xxx'
 
 # web 经标准跳板 jump 登录，jump 到 web 这一段走 SOCKS5 代理
-$S host add web --host 6.6.6.6 --user root --password 'xxx' \
+"<技能目录>/ssh-mux.sh" host add web --host 6.6.6.6 --user root --password 'xxx' \
         --via jump --via-mode jump \
         --proxy socks5 --proxy-host 10.2.2.2 --proxy-port 1080
 ```

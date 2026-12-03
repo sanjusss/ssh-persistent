@@ -5,17 +5,17 @@ rem Windows launcher for ssh-mux: check WSL and dependencies, map paths into
 rem WSL, then run ssh-mux.py inside WSL. Keep this file ASCII only: non-UTF8
 rem code pages break cmd parsing of multibyte text.
 rem Installing WSL or packages is a system-level change; get user consent
-rem first and follow the steps in SKILL.md.
+rem first and follow the steps in references/windows.md.
 
 where wsl.exe >nul 2>&1
 if errorlevel 1 (
-    echo ssh-mux: wsl.exe not found. Install WSL first ^(see SKILL.md; user consent required^).
+    echo ssh-mux: wsl.exe not found. Install WSL first ^(see references/windows.md; user consent required^).
     exit /b 1
 )
 
 wsl.exe -e true >nul 2>&1
 if errorlevel 1 (
-    echo ssh-mux: no installed WSL distro. Install one first ^(see SKILL.md; user consent required^).
+    echo ssh-mux: no installed WSL distro. Install one first ^(see references/windows.md; user consent required^).
     exit /b 1
 )
 

@@ -2260,15 +2260,23 @@ def run_exec_cli(argv):
             if not command_file:
                 die("`--file` 需要本地文件路径")
             continue
-        if a == "--session" and i + 1 < len(argv):
+        if a == "--session":
+            if i + 1 >= len(argv):
+                die("`--session` 需要会话名")
             session = argv[i + 1]
+            if not session:
+                die("`--session` 需要会话名")
             i += 2
             continue
         if a.startswith("--session="):
             session = a.split("=", 1)[1]
+            if not session:
+                die("`--session` 需要会话名")
             i += 1
             continue
-        if a == "--timeout" and i + 1 < len(argv):
+        if a == "--timeout":
+            if i + 1 >= len(argv):
+                die("`--timeout` 需要整数秒数")
             timeout = parse_int(argv[i + 1], "`--timeout`")
             i += 2
             continue
@@ -2657,12 +2665,16 @@ def main():
         if args.all:
             if args.alias:
                 die("`--all` 会断开所有主机,不要再给别名")
+            if args.session is not None:
+                die("`--all` 会断开所有主机的全部会话,不要再给 `--session`")
             for alias in cp.sections():
                 if alias != "local":
                     cmd_exit(cp, alias, None)
         elif args.alias:
             cmd_exit(
-                cp, args.alias, valid_session(args.session) if args.session else None
+                cp,
+                args.alias,
+                valid_session(args.session) if args.session is not None else None,
             )
         else:
             die("用法: `ssh-mux exit <别名> [--session S]` 或 `ssh-mux exit --all`")

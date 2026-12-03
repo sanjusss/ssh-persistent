@@ -26,11 +26,11 @@ case "$(uname -s)" in
 MINGW*|MSYS*|CYGWIN*)
     die() { echo "ssh-mux: $*" >&2; exit 1; }
 
-    # 安装 WSL 或补装依赖属于系统级变更,提示时提醒需征得用户同意,步骤见 SKILL.md
+    # 安装 WSL 或补装依赖属于系统级变更,提示时提醒需征得用户同意,步骤见 references/windows.md
     command -v wsl.exe >/dev/null 2>&1 \
-        || die "未找到 wsl.exe,需要先安装 WSL(步骤见 SKILL.md;安装前需征得用户同意)"
+        || die "未找到 wsl.exe,需要先安装 WSL(步骤见 references/windows.md;安装前需征得用户同意)"
     wsl.exe -e true >/dev/null 2>&1 \
-        || die "WSL 中没有已安装的 Linux 发行版,需要先安装(步骤见 SKILL.md;安装前需征得用户同意)"
+        || die "WSL 中没有已安装的 Linux 发行版,需要先安装(步骤见 references/windows.md;安装前需征得用户同意)"
     if ! miss=$(wsl.exe -e bash -c \
         'for c in python3 ssh; do command -v $c >/dev/null || exit 1; done
          command -v sshpass >/dev/null || echo SSHMUX-NO-SSHPASS' 2>/dev/null); then

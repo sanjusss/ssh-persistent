@@ -13,22 +13,21 @@
 ```bash
 git clone https://github.com/sanjusss/ssh-persistent.git
 cd ssh-persistent
-S=./ssh-mux.sh
 
 # 将地址、用户名和密码替换为实际信息，db 是自己起的主机别名
-$S host add db --host 7.7.7.7 --user root --password 'xxx'
+./ssh-mux.sh host add db --host 7.7.7.7 --user root --password 'xxx'
 
 # 首次执行时自动登录，之后继续使用已有连接
-$S exec db 'uptime'
-$S exec db 'df -h'
+./ssh-mux.sh exec db 'uptime'
+./ssh-mux.sh exec db 'df -h'
 
 # 排查结束后断开连接
-$S exit db
+./ssh-mux.sh exit db
 ```
 
 配置默认保存在 `~/.config/ssh-mux/hosts.conf`，其中的密码以明文保存。请勿把真实配置提交到公开仓库。
 
-复杂命令可先保存为本地 `UTF-8` 文件，再运行 `$S exec db --file ./check.sh`，减少调用时的引号和转义。示例见 [从本地文件执行复杂命令](SKILL.md#从本地文件执行复杂命令)。
+复杂命令可先保存为本地 `UTF-8` 文件，再运行 `./ssh-mux.sh exec db --file ./check.sh`，减少调用时的引号和转义。示例见 [从本地文件执行复杂命令](SKILL.md#从本地文件执行复杂命令)。
 
 `push`、`pull` 默认仍使用 `scp`。显式指定 `--transport auto` 后，直连使用 SSH 二进制流，堡垒机使用分块编码，并校验文件长度与 `SHA-256`。也可用 `--transport base64`、`--transport octal` 指定编码，详见[文件传输](references/transfers.md)。
 

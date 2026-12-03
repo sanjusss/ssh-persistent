@@ -1,10 +1,10 @@
 # 文件传输
 
-上传或下载文件时读取。`S` 指向技能目录中的 `ssh-mux.sh`，主机别名均为示例。
+上传或下载文件时读取。下文的 `<技能目录>` 指代本技能目录的实际绝对路径，主机别名均为示例。
 
 ```bash
-$S push A ./app.tar.gz /tmp/   # 上传文件
-$S pull B /var/log/app.log ./  # 下载文件
+"<技能目录>/ssh-mux.sh" push A ./app.tar.gz /tmp/   # 上传文件
+"<技能目录>/ssh-mux.sh" pull B /var/log/app.log ./  # 下载文件
 ```
 
 ## 选择传输方式
@@ -21,9 +21,9 @@ $S pull B /var/log/app.log ./  # 下载文件
 | `hybrid` | 多级路径按段选择方式；每个远端段由外层主机上的临时脚本直接执行。 |
 
 ```bash
-"$S" push A ./archive.bin /tmp/ --transport base64
-"$S" pull A /tmp/archive.bin ./ --transport octal --session case-1234
-"$S" push A ./archive.bin /tmp/ --transport scp
+"<技能目录>/ssh-mux.sh" push A ./archive.bin /tmp/ --transport base64
+"<技能目录>/ssh-mux.sh" pull A /tmp/archive.bin ./ --transport octal --session case-1234
+"<技能目录>/ssh-mux.sh" push A ./archive.bin /tmp/ --transport scp
 ```
 
 不指定 `--transport` 时使用 `scp`。没有可用的 `scp` 时，显式指定 `auto`、`stream`、`base64` 或 `octal`：编码数据沿已登录的终端直接到达目标主机，不需要 `[local]`、本机 SSH 服务或暂存主机，也不要求中转机安装编码工具。
@@ -71,7 +71,7 @@ Base64 上传每块最多 1024 字节，八进制上传最多 256 字节；路�
 本机运行 `sshd`（接收 SSH 登录的服务）时，在 `[local]` 中填写本机地址和登录信息：
 
 ```bash
-$S host add local --host 1.1.1.1 --user myuser --password 'xxx'
+"<技能目录>/ssh-mux.sh" host add local --host 1.1.1.1 --user myuser --password 'xxx'
 ```
 
 地址必须能被中转主机访问，不能填写 `127.0.0.1`。中转主机通过 `scp` 从本机读取文件，或把文件写回本机。这种传输方式需要配置本机的登录密码。
@@ -81,8 +81,8 @@ $S host add local --host 1.1.1.1 --user myuser --password 'xxx'
 用 `staging` 指定一台暂存主机。本机和连接路径上的第一台中转主机都必须能通过 SSH 登录这台服务器。
 
 ```bash
-$S host add relay --host 5.5.5.5 --user root --password 'xxx'
-$S host add local --staging relay
+"<技能目录>/ssh-mux.sh" host add relay --host 5.5.5.5 --user root --password 'xxx'
+"<技能目录>/ssh-mux.sh" host add local --staging relay
 ```
 
 上传时，本机先上传到暂存主机，中转主机再从那里取文件。下载时，中转主机先上传到暂存主机，本机再下载。

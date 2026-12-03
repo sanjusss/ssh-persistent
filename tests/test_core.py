@@ -164,6 +164,27 @@ class IsolatedRuntimeTest(unittest.TestCase):
         rpc.assert_not_called()
         self.assertIn("跳过", out.getvalue())
 
+    def test_exit_rejects_all_with_session_and_empty_session(self):
+        cases = (
+            (["ssh-mux", "exit", "--all", "--session", "case-1"], "--session"),
+            (["ssh-mux", "exit", "--all", "--session", ""], "--session"),
+            (["ssh-mux", "exit", "a", "--session", ""], "会话名"),
+        )
+        for argv, keyword in cases:
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(mux, "load_config", return_value=self.config()),
+                    mock.patch.object(mux, "cmd_exit") as exit_fn,
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch("sys.stderr", err),
+                ):
+                    with self.assertRaises(SystemExit) as stopped:
+                        mux.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertIn(keyword, err.getvalue())
+                exit_fn.assert_not_called()
+
     def test_stale_pid_never_signals_unrelated_process(self):
         Path(mux.shell_sock("a", "default")).touch()
         Path(mux.shell_pid_path("a", "default")).write_text("424242")

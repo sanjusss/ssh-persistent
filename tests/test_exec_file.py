@@ -122,7 +122,11 @@ DATA
         for args in (["direct", "--file"], ["direct", "--file="],
                      ["direct", "--file", "a", "--file", "b"],
                      ["direct", "--file", "a", "echo hi"],
-                     ["direct", "-f", "a", "--", "echo", "hi"]):
+                     ["direct", "-f", "a", "--", "echo", "hi"],
+                     ["direct", "--session"], ["--session"],
+                     ["direct", "--session="], ["direct", "--session", ""],
+                     ["direct", "--timeout"], ["--timeout"],
+                     ["direct", "--timeout="]):
             with self.subTest(args=args):
                 self.load_config.reset_mock()
                 self.assertEqual(self.invoke(args)[0], 1)
@@ -133,6 +137,10 @@ DATA
         with mock.patch.object(mux, "jump_exec", side_effect=self.local_jump):
             self.assertEqual(self.invoke(["direct", "printf '%s\\n'", "--file", "example"]),
                              (0, "--file\nexample\n", ""))
+            self.assertEqual(self.invoke(["direct", "printf '%s\\n'", "--session", "--timeout"]),
+                             (0, "--session\n--timeout\n", ""))
+            self.assertEqual(self.invoke(["direct", "--", "printf '%s\\n'", "--session"]),
+                             (0, "--session\n", ""))
 
     @unittest.skipUnless(shutil.which("bash"), "需要 Bash")
     def test_exit_and_directory_changes_do_not_close_or_change_session(self):

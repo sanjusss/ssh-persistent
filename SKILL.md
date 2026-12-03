@@ -40,17 +40,16 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 
 ## 执行命令
 
-将 `S` 设为本技能目录中启动脚本的实际路径。下面的 `A`、`B` 是已配置的主机别名：
+每次在当前工作目录直接用绝对路径调用本技能目录中的 `ssh-mux.sh`，路径含空格时加双引号。保持当前工作目录不变，让 `--file`、`push` 和 `pull` 正确解析本地相对路径。各次命令调用在独立 shell 中运行，直接写完整路径，避免依赖跨命令变量。下文的 `<技能目录>` 指代本 `SKILL.md` 所在目录，`A`、`B` 是已配置的主机别名：
 
 ```bash
-S=/path/to/ssh-persistent/ssh-mux.sh
-"$S" list
-"$S" connect A                         # 提前连接，已有连接时跳过
-"$S" exec A 'uptime'                   # 未连接时自动登录
-"$S" exec A --timeout 300 'some-command'
-"$S" status
-"$S" push A ./app.tar.gz /tmp/         # 先读文件传输说明
-"$S" pull B /var/log/app.log ./
+"<技能目录>/ssh-mux.sh" list
+"<技能目录>/ssh-mux.sh" connect A                         # 提前连接，已有连接时跳过
+"<技能目录>/ssh-mux.sh" exec A 'uptime'                   # 未连接时自动登录
+"<技能目录>/ssh-mux.sh" exec A --timeout 300 'some-command'
+"<技能目录>/ssh-mux.sh" status
+"<技能目录>/ssh-mux.sh" push A ./app.tar.gz /tmp/         # 先读文件传输说明
+"<技能目录>/ssh-mux.sh" pull B /var/log/app.log ./
 ```
 
 `exec` 返回远程命令的输出和退出码。`shell` 模式会去除终端回显和颜色控制码。
@@ -73,9 +72,9 @@ printf 'alice 10\nbob 20\n' | awk '
 ```
 
 ```bash
-"$S" exec A --file ./check.sh
-"$S" exec A --session case-1234 --timeout 300 -f ./check.sh
-"$S" exec A --file - < ./check.sh       # 从标准输入读取
+"<技能目录>/ssh-mux.sh" exec A --file ./check.sh
+"<技能目录>/ssh-mux.sh" exec A --session case-1234 --timeout 300 -f ./check.sh
+"<技能目录>/ssh-mux.sh" exec A --file - < ./check.sh       # 从标准输入读取
 ```
 
 `-f` 与 `--file` 同义，也支持 `--file=路径`；不能同时提供文件和命令文本。相对文件路径按本地当前目录解析。文件需为 `UTF-8`，支持文件开头的字节顺序标记和 `Windows` 换行。空文件、读取失败或编码错误会在连接前报错。
@@ -84,12 +83,13 @@ printf 'alice 10\nbob 20\n' | awk '
 
 ### 多个任务使用独立会话
 
-`shell` 模式的命令文本会保留当前目录和环境变量。同一任务可共用会话；多个助手并行工作时，必须使用不同的 `--session`。同一任务的 `exec`、`push`、`pull` 使用同一会话名即可共用连接。
+`shell` 模式的命令文本会保留当前目录和环境变量。同一任务可共用会话；多个助手并行工作时，必须使用不同的 `--session`。同一任务的 `connect`、`exec`、`push`、`pull` 使用同一会话名即可共用连接。
 
 ```bash
-"$S" exec A --session case-1234 'uptime'
-"$S" exec A --session case-5678 'df -h'
-"$S" exit A --session case-1234        # 只关闭该任务的会话
+"<技能目录>/ssh-mux.sh" connect A --session case-1234
+"<技能目录>/ssh-mux.sh" exec A --session case-1234 'uptime'
+"<技能目录>/ssh-mux.sh" exec A --session case-5678 'df -h'
+"<技能目录>/ssh-mux.sh" exit A --session case-1234        # 只关闭该任务的会话
 ```
 
 未指定时使用 `default`。每个独立会话都要重新登录，堡垒机可能限制同一账号的并发会话数。
@@ -102,6 +102,6 @@ printf 'alice 10\nbob 20\n' | awk '
 - 排查结束后关闭本任务的连接；默认空闲 600 秒也会自动断开。调整空闲时间或排查失败时读[连接排查说明](references/troubleshooting.md)。
 
 ```bash
-"$S" exit A                           # shell 模式关闭 A 的所有会话
-"$S" exit --all                       # 关闭所有主机的连接
+"<技能目录>/ssh-mux.sh" exit A                           # shell 模式关闭 A 的所有会话
+"<技能目录>/ssh-mux.sh" exit --all                       # 关闭所有主机的连接
 ```

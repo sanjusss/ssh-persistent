@@ -4,18 +4,18 @@
 
 ## 使用方式
 
-以下别名均为示例。登录路径为“本机 → 路由型堡垒机 → `A` → `B` → `T`”：
+下文的 `<技能目录>` 指代本技能目录的实际绝对路径，别名均为示例。登录路径为“本机 → 路由型堡垒机 → `A` → `B` → `T`”：
 
 ```bash
 # 探测各段能力并显示计划；不传输用户文件
-"$S" push T ./archive.bin /srv/archive.bin --transport hybrid --plan
+"<技能目录>/ssh-mux.sh" push T ./archive.bin /srv/archive.bin --transport hybrid --plan
 
 # 第一段穿过堡垒机终端，后两段由内网主机直接执行
-"$S" push T ./archive.bin /srv/archive.bin --transport hybrid \
+"<技能目录>/ssh-mux.sh" push T ./archive.bin /srv/archive.bin --transport hybrid \
   --leg '@local:A=base64' --leg 'A:B=scp' --leg 'B:T=stream'
 
 # 下载仍使用从外到内的端点对命名
-"$S" pull T /srv/archive.bin ./archive.bin --transport hybrid \
+"<技能目录>/ssh-mux.sh" pull T /srv/archive.bin ./archive.bin --transport hybrid \
   --leg '@local:A=base64' --leg 'A:B=scp' --leg 'B:T=octal'
 ```
 
