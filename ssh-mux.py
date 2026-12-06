@@ -1056,12 +1056,7 @@ def _daemon_main(alias, session):
     if IS_WINDOWS:
         # Windows:启动器把标准输出重定向到日志，继承句柄活到进程退出，
         # 期间日志文件无法删除。改用本函数的句柄，退出时先于端点关闭。
-        try:
-            sys.stdout.close()
-            sys.stderr.close()
-        except (OSError, ValueError, AttributeError):
-            pass
-        sys.stdout = sys.stderr = logf
+        _win.adopt_log(logf)
 
     def log(msg):
         print(time.strftime("[%H:%M:%S]"), msg, file=logf)
@@ -1125,6 +1120,22 @@ def _daemon_main(alias, session):
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
 
+    def _recv_line(conn, timeout, limit):
+        """在总时限 timeout 内读完整条 JSON 行，防止慢速分片发送长期占用守护进程。"""
+        deadline = time.time() + timeout
+        data = b""
+        while b"\n" not in data and len(data) < limit:
+            remain = deadline - time.time()
+            if remain <= 0:
+                raise socket.timeout("等待请求超时")
+            conn.settimeout(remain)
+            chunk = conn.recv(min(65536, limit))
+            if not chunk:
+                break
+            data += chunk
+        conn.settimeout(timeout)
+        return data
+
     def handle_control():
         # 命令运行期间也处理停止请求，由守护进程自己退出。
         conn = accept_client(ctl, secret)
@@ -1132,14 +1143,8 @@ def _daemon_main(alias, session):
             return  # 连接建立即断开（仅 Windows），不影响监听
         stop = False
         with conn:
-            conn.settimeout(1)
             try:
-                data = b""
-                while b"\n" not in data and len(data) < 4096:
-                    chunk = conn.recv(4096)
-                    if not chunk:
-                        break
-                    data += chunk
+                data = _recv_line(conn, 1, 4096)
                 req = json.loads(data.decode())
                 cmd = req.get("cmd") if isinstance(req, dict) else None
                 if IS_WINDOWS and not _win.token_ok(req, secret):
@@ -1177,14 +1182,10 @@ def _daemon_main(alias, session):
                 continue  # 连接建立即断开（仅 Windows），不影响监听
             last_active = time.time()
             try:
-                conn.settimeout(60)  # 只约束请求行的读取,不限制 `exec` 执行时长
-                req_first = conn.recv(65536)
-                # 读完整条 JSON 行
-                while b"\n" not in req_first and len(req_first) < 4_000_000:
-                    more = conn.recv(65536)
-                    if not more:
-                        break
-                    req_first += more
+                # 只约束请求行的读取,不限制 `exec` 执行时长。Windows 的回环端口对本机
+                # 所有进程开放，单线程守护进程在核对令牌前只等待较短总时长
+                auth_timeout = _win.IPC_AUTH_TIMEOUT if IS_WINDOWS else 60
+                req_first = _recv_line(conn, auth_timeout, 4_000_000)
                 try:
                     req = json.loads(req_first.decode())
                     if not isinstance(req, dict):
@@ -1562,6 +1563,24 @@ def jump_data_opts(cp, h):
     return opts
 
 
+def jump_validate(cp, h):
+    """jump 模式的 `via` 链只能由标准跳板组成，并严格校验各段代理配置。
+
+    POSIX 的 `jump_connect` 在逐级建立跳板连接时做同样的检查；Windows 后端
+    一次建立整条链，由 `ensure_jump` 先调用本函数。
+    """
+    # 先规划整条链：build_chain 会拒绝循环的 `via`，下面的逐级检查才不会死循环
+    plan_segments(cp, h.alias)
+    cur = h
+    while cur.via:
+        via = get_host(cp, cur.via)
+        if via.routing or host_mode(via) == "shell":
+            die(
+                f"[{via.alias}] 是堡垒机(仅交互终端),[{cur.alias}] 不能用 `via_mode=jump`"
+            )
+        cur = via
+
+
 def jump_check(cp, h):
     if IS_WINDOWS:
         return _win.jump_ping(_facade(), cp, h)
@@ -1587,7 +1606,8 @@ def jump_check(cp, h):
 
 def jump_connect(cp, h, quiet=False):
     if IS_WINDOWS:
-        # 连接由连接守护进程内的 Paramiko 建立并复用，没有 ControlMaster 套接字
+        # 连接由连接守护进程内的 Paramiko 建立并复用，没有 ControlMaster 套接字；
+        # ensure_jump 先调用 jump_validate 做与下方相同的校验
         _win.ensure_jump(_facade(), cp, h, quiet=quiet)
         return
     cpath = jump_sock_file(cp, h)

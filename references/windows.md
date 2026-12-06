@@ -51,17 +51,17 @@ rem cmd：用双引号包裹脚本路径和参数，不用单引号
 | 主机密钥记录 | `%USERPROFILE%\.ssh\known_hosts`，与 `Win32-OpenSSH` 共用 |
 | `ssh` 客户端配置 | `%USERPROFILE%\.ssh\config`，只读取 `HostName` 与 `IdentityFile` |
 
-首次连接一台主机时自动记录其主机密钥（与 `ssh` 的 `accept-new` 策略一致）；之后密钥发生变化则拒绝连接并报出 `known_hosts` 路径。`~/.ssh/config` 里为该主机配置的 `ProxyCommand` 或 `ProxyJump` 不会被解释执行，配置了会直接拒绝连接——跳板和代理请改用 `hosts.conf` 的 `via` 和 `proxy` 字段。
+首次连接一台主机时自动记录其主机密钥（与 `ssh` 的 `accept-new` 策略一致），只在 `known_hosts` 末尾追加一行，原有内容保持不变；之后密钥发生变化则拒绝连接并报出 `known_hosts` 路径。`~/.ssh/config` 里为该主机配置的 `HostName` 用于实际连接，`ProxyCommand` 或 `ProxyJump` 不会被解释执行，配置了会直接拒绝连接——跳板和代理请改用 `hosts.conf` 的 `via` 和 `proxy` 字段。
 
 远程路径原样传递；本地相对路径基于当前目录解析。经 `ssh-mux.sh`（`bash` 环境）调用时，`UNC` 网络共享路径（`\\服务器\共享名`）会被直接拒绝；经 `ssh-mux.bat` 或 `Python` 调用时不做该检查，同样建议改用本地路径。环境变量 `SSH_MUX_CONFIG`、`SSH_MUX_SOCKET_DIR`、`SSH_MUX_PERSIST`、`SSH_MUX_PROXY`、`SSH_MUX_DEBUG` 由 `Windows` 环境直接读取，含义与 `Linux` 相同，见[连接排查与运行机制](troubleshooting.md#环境变量)。
 
 ## 与 `Linux` 的行为差异
 
-- **`jump` 模式**：不使用 `ssh` 的 `ControlMaster` 和 `sshpass`。连接由独立的连接守护进程（后台进程）持有，每 30 秒发送一次保活请求，空闲超时自动退出；`via` 链的各跳在进程内通过 SSH 通道转发。对命令行使用来说与 `Linux` 一致：`connect`/`exec`/`push`/`pull` 复用同一条连接。
+- **`jump` 模式**：不使用 `ssh` 的 `ControlMaster` 和 `sshpass`。连接由独立的连接守护进程（后台进程）持有，每 30 秒发送一次保活请求，空闲超时自动退出；远端重启或网络中断后守护进程也会退出，下一条命令自动重新连接。`via` 链的各跳在进程内通过 SSH 通道转发，每个目标各自建立整条链，跳板机会被每个目标单独认证一次。对命令行使用来说与 `Linux` 一致：`connect`/`exec`/`push`/`pull` 复用同一条连接。
 - **密钥登录**：省略 `password` 时依次尝试 `~/.ssh/config` 里该主机的 `IdentityFile`、`ssh-agent` 中的密钥（`Windows` 的 `OpenSSH Authentication Agent` 服务）和 `~/.ssh` 下的默认私钥；配置了 `password` 时不查询 `ssh-agent`，密码也会作为私钥口令尝试。带口令的私钥推荐先放入 `ssh-agent`，脚本不会询问口令。
 - **文件传输**：`push`、`pull` 默认使用 `auto`，在 `jump` 模式走 SSH 文件流，在 `shell` 模式自动选择编码，都校验文件长度与 `SHA-256`。`jump` 模式显式指定 `--transport scp` 时也由 SSH 文件流代替，本机无需 `scp`；`shell` 模式的传统 `scp` 链路依赖 `[local]` 反向登录，未在 `Windows` 上验证，请使用 `auto`。`hybrid` 及 `--leg` 分段方式可用，远端执行器仍要求对应主机有 `Python 3.4+`。
 - **代理**：本机出发第一段的 `HTTP`/`SOCKS5` 握手在本机 `Python` 内完成，`127.0.0.1` 就指向 `Windows` 本机，没有 `WSL` 网络隔离问题。跳板段经跳板连接转发；远端终端段仍在段起点主机运行代理程序（`Python 3.4+`）。配置字段和优先级见[主机与连接配置](connections.md#逐段代理)。
-- **运行目录私有性**：`Windows` 没有 `uid` 与权限位，目录私有性由 `ACL` 保证，新建时收紧到当前用户、`SYSTEM` 与 `Administrators`。
+- **运行目录私有性**：`Windows` 没有 `uid` 与权限位，目录私有性由 `ACL` 保证，新建时收紧到当前用户、`SYSTEM` 与 `Administrators`。用 `SSH_MUX_SOCKET_DIR` 指定的位置如果无法收紧权限，脚本拒绝运行。
 
 `shell` 模式的会话、超时、断线重建与 `Linux` 行为一致，见[技能入口](../SKILL.md#使用限制与断线处理)。
 

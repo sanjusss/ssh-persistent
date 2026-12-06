@@ -13,6 +13,7 @@ Linux/macOS 继续交给 OpenSSH 客户端；本模块只在 Windows 上由 ssh-
   端口和令牌；服务端先发由令牌派生的问候，客户端核对后再发送令牌，双向确认身份。
 """
 
+import contextlib
 import hashlib
 import hmac
 import importlib.util
@@ -26,7 +27,10 @@ import sys
 import threading
 import time
 
-DAEMON_FLAGS = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+# 只在 Windows 上实际使用；用 getattr 取值，模块在其他平台也能导入（便于测试）
+DAEMON_FLAGS = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+)
 CONNECT_TIMEOUT = 20  # TCP 连接与 SSH 握手的期限（秒）
 HANDSHAKE_TIMEOUT = 10  # 代理连接和握手共用的期限（秒）
 IPC_AUTH_TIMEOUT = 10  # 守护进程等待客户端完成令牌认证的期限（秒）
@@ -37,6 +41,14 @@ FRAME_HEADER = 10  # 帧头：1 字节类型 + 8 位十六进制长度 + 换行
 def die(msg):
     print(f"ssh-mux: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+class ConnectError(ConnectionError):
+    """建立 SSH 连接失败。
+
+    连接在守护进程里建立（含会话重建），这里抛普通异常而不是 `die()`：
+    `SystemExit` 会越过守护进程的 `except Exception`，让进程不回复就退出。
+    """
 
 
 _paramiko = None
@@ -75,48 +87,121 @@ def proxy_module():
 # ---------- 运行目录与文件锁 ----------
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_checked_custom_dirs = set()  # 本进程已确认收紧 ACL 的自定义运行目录
+
+
+def _is_reparse_or_link(path):
+    """拒绝符号链接及 Windows NTFS 目录联接点（Junction）。"""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return getattr(st, "st_reparse_tag", 0) in (
+        _IO_REPARSE_TAG_MOUNT_POINT,
+        _IO_REPARSE_TAG_SYMLINK,
+    )
+
+
+def _icacls_exe():
+    """使用系统目录下的 icacls 绝对路径，避免 Windows 从当前工作目录劫持。"""
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    return os.path.join(root, "System32", "icacls.exe")
+
+
 def runtime_dir():
     """运行目录：`SSH_MUX_SOCKET_DIR`\\run 或 %LOCALAPPDATA%\\ssh-mux\\run。
 
-    Windows 没有 uid 与 mode 位，目录私有性由 ACL 保证：新建时用 icacls 收紧到
-    当前用户、SYSTEM 与 Administrators；已存在的目录沿用其 ACL。
+    Windows 没有 uid 与 mode 位，目录私有性由 ACL 保证：新建时先在同级临时目录
+    用 icacls 收紧到当前用户、SYSTEM 与 Administrators，再原子重命名为 run，
+    避免收紧前的竞态窗口。
+    默认位置在用户私有的 %LOCALAPPDATA% 下，收紧失败时沿用继承权限；
+    自定义位置可能是共享目录，无论新建还是已存在，无法收紧权限就拒绝运行：
+    端点文件里的令牌可以控制远程会话，不能让其他用户读到。
     """
-    base = os.environ.get("SSH_MUX_SOCKET_DIR") or os.path.join(
+    custom = os.environ.get("SSH_MUX_SOCKET_DIR")
+    base = custom or os.path.join(
         os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ssh-mux"
     )
     os.makedirs(base, exist_ok=True)
     path = os.path.join(base, "run")
-    try:
-        os.makedirs(path, 0o700)
-        restrict_acl(path)
-    except FileExistsError:
-        pass
-    if os.path.islink(path) or not os.path.isdir(path):
+    key = os.path.normcase(os.path.abspath(path))
+    if not os.path.lexists(path):
+        tmp = os.path.join(base, f".run.tmp.{os.getpid()}.{os.urandom(4).hex()}")
+        os.mkdir(tmp, 0o700)
+        renamed = False
+        try:
+            ok = restrict_acl(tmp)
+            if not ok and custom:
+                die(
+                    f"无法用 icacls 把运行目录限制为当前用户私有: {path}；"
+                    "请取消 SSH_MUX_SOCKET_DIR 使用默认位置，或指定只有当前用户可访问的目录"
+                )
+            try:
+                os.rename(tmp, path)
+                renamed = True
+            except OSError:
+                if not os.path.lexists(path):
+                    raise
+            else:
+                if ok and custom:
+                    _checked_custom_dirs.add(key)
+        finally:
+            if not renamed:
+                try:
+                    os.rmdir(tmp)
+                except OSError:
+                    pass
+    if _is_reparse_or_link(path) or not os.path.isdir(path):
         die(f"运行目录必须是普通目录且不能是符号链接: {path}")
+    if custom and key not in _checked_custom_dirs:
+        if not restrict_acl(path):
+            die(
+                f"无法用 icacls 把运行目录限制为当前用户私有: {path}；"
+                "请取消 SSH_MUX_SOCKET_DIR 使用默认位置，或指定只有当前用户可访问的目录"
+            )
+        _checked_custom_dirs.add(key)
     return path
 
 
 def restrict_acl(path):
-    """把新建目录的 ACL 收紧到当前用户、SYSTEM 和 Administrators；失败时沿用继承权限。"""
-    user = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
-    if not os.environ.get("USERNAME"):
-        return
-    subprocess.run(
-        [
-            "icacls",
-            path,
-            "/inheritance:r",
-            "/grant:r",
-            f"{user}:(OI)(CI)F",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F",
-            "/grant:r",
-            "*S-1-5-32-544:(OI)(CI)F",
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    """把目录的 ACL 收紧到当前用户、SYSTEM 和 Administrators，返回是否成功。"""
+    username = os.environ.get("USERNAME")
+    if not username:
+        return False
+    domain = os.environ.get("USERDOMAIN")
+    user = f"{domain}\\{username}" if domain else username
+    try:
+        result = subprocess.run(
+            [
+                _icacls_exe(),
+                path,
+                "/inheritance:r",
+                "/grant:r",
+                f"{user}:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
 
 
 def lock_exclusive(fileobj):
@@ -131,9 +216,34 @@ def lock_exclusive(fileobj):
         return False
 
 
+def unlock(fileobj):
+    import msvcrt
+
+    fileobj.seek(0)
+    try:
+        msvcrt.locking(fileobj.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
 def lock_open(path):
     """锁文件以二进制更新模式打开，msvcrt.locking 要求可寻址的句柄。"""
     return open(path, "a+b")
+
+
+@contextlib.contextmanager
+def locked(path, timeout=10):
+    """在限定时间内等待并持有排他锁，退出时显式解锁。"""
+    with lock_open(path) as f:
+        deadline = time.time() + timeout
+        while not lock_exclusive(f):
+            if time.time() >= deadline:
+                raise ConnectError(f"等待文件锁超时: {path}")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            unlock(f)
 
 
 def unlink_quiet(path, timeout=1.0):
@@ -217,12 +327,18 @@ def connect_endpoint(path, timeout):
     port, secret = info
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(timeout)
+    reader = None
     try:
         s.connect(("127.0.0.1", port))
         reader = s.makefile("rb")
         if reader.readline(256) != greeting(secret):
             raise OSError("端点问候不匹配")
     except OSError:
+        if reader is not None:
+            try:
+                reader.close()
+            except OSError:
+                pass
         s.close()
         return None
     return s, reader, secret
@@ -236,23 +352,83 @@ def token_ok(req, secret):
 
 def rpc(path, req, timeout=30):
     """向守护进程发一条 JSON 请求；连不上、问候不符或无响应返回 None。"""
+    return rpc_sent(path, req, timeout)[0]
+
+
+def rpc_sent(path, req, timeout=30):
+    """同 `rpc`，另返回请求是否已发出：(响应或 None, sent)。
+
+    sent 为真而响应为 None 时，守护进程可能已执行请求，调用方不应重试。
+    """
     opened = connect_endpoint(path, timeout)
     if opened is None:
-        return None
+        return None, False
     s, reader, secret = opened
     req = dict(req)
     req["token"] = secret
     try:
         s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
+    except OSError:
+        reader.close()
+        s.close()
+        return None, False
+    try:
         data = reader.read()
-    except (OSError, TimeoutError):
-        return None
+    except OSError:
+        return None, True
     finally:
+        reader.close()
         s.close()
     try:
-        return json.loads(data.decode())
+        return json.loads(data.decode()), True
     except (ValueError, UnicodeDecodeError):
-        return {"status": "error", "error": "守护进程返回了无法解析的响应(可能已异常退出)"}
+        return {"status": "error", "error": "守护进程返回了无法解析的响应(可能已异常退出)"}, True
+
+
+class _PrefixedReader:
+    """把已预读的剩余字节与底层 reader 接成一个只读流。"""
+
+    def __init__(self, prefix, reader):
+        self.prefix = prefix or b""
+        self.reader = reader
+
+    def read(self, size=-1):
+        if size == 0:
+            return b""
+        if self.prefix:
+            if size is None or size < 0:
+                data, self.prefix = self.prefix, b""
+                return data + self.reader.read()
+            data, self.prefix = self.prefix[:size], self.prefix[size:]
+            return data
+        return self.reader.read(size)
+
+    def close(self):
+        try:
+            self.reader.close()
+        except OSError:
+            pass
+
+
+def _read_request_line(sock, timeout, limit=4_000_000):
+    """在总时限 timeout 内读取一行请求，返回 (行字节, 后续流读取器)。"""
+    deadline = time.time() + timeout
+    buf = b""
+    while b"\n" not in buf and len(buf) < limit:
+        remain = deadline - time.time()
+        if remain <= 0:
+            raise socket.timeout("等待请求超时")
+        sock.settimeout(remain)
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    if b"\n" in buf:
+        line, rest = buf.split(b"\n", 1)
+        line += b"\n"
+    else:
+        line, rest = buf, b""
+    return line, _PrefixedReader(rest, sock.makefile("rb"))
 
 
 def send_frame(sock, kind, data=b""):
@@ -306,17 +482,48 @@ def reconfigure_stdio():
             pass
 
 
+def adopt_log(logf):
+    """守护进程的标准输出、标准错误改写到 logf，并释放启动器传入的日志句柄。
+
+    启动器把标准输出重定向到日志文件，继承的句柄不带 FILE_SHARE_DELETE，
+    活着时日志文件无法删除。`sys.stdout.close()` 不会关闭底层 fd 1/2
+    （标准流以 closefd=False 打开），这里把 fd 1/2 重定向到 NUL，
+    旧句柄随之关闭，同时 fd 1/2 保持有效，不会被后续打开的文件复用。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+            stream.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+        finally:
+            os.close(null)
+    except OSError:
+        pass
+    sys.stdout = sys.stderr = logf
+
+
 # ---------- 用户 SSH 配置与主机密钥 ----------
 
 
 _ssh_config = None
 
 
+def _has_proxy_option(options, key):
+    val = options.get(key)
+    return bool(val) and str(val).strip().lower() != "none"
+
+
 def ssh_config_for(host):
     """读取 ~/.ssh/config 中该主机的 hostname 与 identityfile。
 
     只取连接目标与私钥路径；ProxyCommand/ProxyJump 不会被执行，配置了就拒绝连接，
-    提示改用 hosts.conf 的 via/proxy 字段。
+    提示改用 hosts.conf 的 via/proxy 字段（OpenSSH 显式禁用值 none 除外）。
     """
     global _ssh_config
     path = os.path.expanduser("~/.ssh/config")
@@ -336,8 +543,8 @@ def ssh_config_for(host):
         options = _ssh_config.lookup(host)
     except Exception:
         return host, None
-    if "proxycommand" in options or "proxyjump" in options:
-        die(
+    if _has_proxy_option(options, "proxycommand") or _has_proxy_option(options, "proxyjump"):
+        raise ConnectError(
             f"~/.ssh/config 为 {host} 指定了 ProxyCommand/ProxyJump，Windows 后端不会执行；"
             "请改用 hosts.conf 的 via/proxy 字段"
         )
@@ -354,6 +561,73 @@ def known_hosts_path():
         with open(path, "ab"):
             pass
     return path
+
+
+def load_known_hosts(keys, path):
+    """逐行读入 known_hosts，跳过无法解析的行（同 OpenSSH）。
+
+    Paramiko 的 `HostKeys.load` 遇到 base64 损坏的行会抛 InvalidHostKey 并中止，
+    一行坏记录就会让所有连接失败。
+    """
+    entry_class = importlib.import_module("paramiko.hostkeys").HostKeyEntry
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                entry = entry_class.from_line(line, lineno)
+            except Exception:
+                continue
+            if entry is None or entry.key is None:
+                continue
+            for name in entry.hostnames:
+                keys.add(name, entry.key.get_name(), entry.key)
+
+
+def record_host_key(hostname, key):
+    """首次连接时把主机密钥追加到 known_hosts，效果同 `StrictHostKeyChecking=accept-new`。
+
+    只追加一行，不重写文件：Paramiko 的 `save_host_keys` 会整体重写，丢掉注释、
+    `@cert-authority`/`@revoked` 标记和它不支持的密钥类型，而该文件与
+    Win32-OpenSSH 共用。追加前在文件锁内重新读取，其他进程刚记录了同一主机时
+    按已有记录核对，密钥不同则拒绝。
+    """
+    paramiko = load_paramiko()
+    path = known_hosts_path()
+    with locked(os.path.join(runtime_dir(), "known_hosts.lock")):
+        current = paramiko.HostKeys()
+        load_known_hosts(current, path)
+        existing = current.lookup(hostname)
+        if existing:
+            recorded = existing.get(key.get_name())
+            if recorded == key:
+                return
+            raise paramiko.BadHostKeyException(
+                hostname, key, recorded or list(existing.values())[0]
+            )
+        if any(c in " \t\r\n\x00" for c in hostname):
+            raise ConnectError(f"主机名含非法空白或控制字符，拒绝写入 known_hosts: {hostname!r}")
+        line = f"{hostname} {key.get_name()} {key.get_base64()}\n".encode("utf-8")
+        with open(path, "a+b") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) not in (b"\n", b"\r"):
+                    line = b"\n" + line  # 原文件末行没有换行时先补上
+            f.seek(0, os.SEEK_END)
+            f.write(line)
+
+
+def accept_new_policy():
+    paramiko = load_paramiko()
+
+    class _AcceptNew(paramiko.MissingHostKeyPolicy):
+        def missing_host_key(self, client, hostname, key):
+            record_host_key(hostname, key)
+            client.get_host_keys().add(hostname, key.get_name(), key)
+
+    return _AcceptNew()
 
 
 # ---------- 字节通道适配 ----------
@@ -470,15 +744,30 @@ class Connection:
 
     def connect(self):
         paramiko = load_paramiko()
-        segments = self.mux.plan_segments(self.cp, self.alias)  # 配置错误时直接拒绝
+        try:
+            segments = self.mux.plan_segments(self.cp, self.alias)  # 配置错误时直接拒绝
+        except SystemExit:
+            # 具体原因已由 die() 写到标准错误（守护进程里即日志）
+            raise ConnectError(f"[{self.alias}] 连接配置无效(详见日志)") from None
         clients = []
+        sock = None
         try:
             for seg in segments:
-                sock = self._underlying(seg, clients)
+                # ~/.ssh/config 的 HostName 同时用于 TCP 连接、转发目标、代理目标和
+                # 主机密钥记录，与 OpenSSH 一致
+                hostname, identities = ssh_config_for(seg.entry.host)
+                sock = self._underlying(seg, hostname, clients)
                 if seg.proxy:
-                    sock = self._proxy(seg, sock)
-                clients.append(self._auth(paramiko, seg, sock))
+                    sock = self._proxy(seg, hostname, sock)
+                client = self._auth(paramiko, seg, hostname, identities, sock)
+                sock = None  # 已交由 client 的 Transport 持有
+                clients.append(client)
         except BaseException:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
             for c in clients:
                 try:
                     c.close()
@@ -489,6 +778,16 @@ class Connection:
         self.client = clients[-1]
         return self.client
 
+    def alive(self):
+        """整条链的 Transport 是否都还在；远端重启或网络中断后变为 False。"""
+        if not self.clients:
+            return False
+        for c in self.clients:
+            transport = c.get_transport()
+            if transport is None or not transport.is_active():
+                return False
+        return True
+
     def close(self):
         for c in reversed(self.clients):
             try:
@@ -497,43 +796,58 @@ class Connection:
                 pass
         self.clients, self.client = [], None
 
-    def _underlying(self, seg, clients):
-        host, port = seg.entry.host, seg.entry.port
+    def _underlying(self, seg, host, clients):
+        # 配置代理时底层通道连接代理地址，随后由 _proxy 在通道上发握手请求；
+        # 无代理时直接连接目标主机地址
+        if seg.proxy:
+            dst_host, dst_port = seg.proxy.host, seg.proxy.port
+            timeout = HANDSHAKE_TIMEOUT
+            label = f"代理 {dst_host}:{dst_port}（{seg.origin} → {seg.entry.alias}）"
+        else:
+            dst_host, dst_port = host, seg.entry.port
+            timeout = CONNECT_TIMEOUT
+            label = f"{seg.entry.alias} ({dst_host}:{dst_port})"
         if seg.origin == "@local":
             try:
-                return socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+                return socket.create_connection((dst_host, dst_port), timeout=timeout)
             except OSError as exc:
-                die(f"无法连接 {seg.entry.alias} ({host}:{port}): {exc}")
+                raise ConnectError(f"无法连接 {label}: {exc}") from None
         try:
             return clients[-1].get_transport().open_channel(
-                "direct-tcpip", (host, port), ("127.0.0.1", 0), timeout=CONNECT_TIMEOUT
+                "direct-tcpip", (dst_host, dst_port), ("127.0.0.1", 0), timeout=timeout
             )
         except Exception as exc:
-            die(f"经 {seg.origin} 转发到 {seg.entry.alias} ({host}:{port}) 失败: {exc}")
+            raise ConnectError(f"经 {seg.origin} 转发到 {label} 失败: {exc}") from None
 
-    def _proxy(self, seg, sock):
+    def _proxy(self, seg, host, sock):
         module = proxy_module()
         kind = seg.proxy.kind
         channel = _SocketChannel(sock) if isinstance(sock, socket.socket) else _TransportChannel(sock)
         deadline = time.time() + HANDSHAKE_TIMEOUT
-        proxy, target = seg.proxy.to_dict(), {"host": seg.entry.host, "port": seg.entry.port}
+        proxy, target = seg.proxy.to_dict(), {"host": host, "port": seg.entry.port}
         handshake = module.http_connect if kind == "http" else module.socks5_connect
         try:
+            module.check_address(host, "目标")
             rest = handshake(channel, proxy, target, deadline, self.log)
-        except module.ProxyError as exc:
-            die(f"代理连接失败（{seg.origin} → {seg.entry.alias}）: {exc}")
+        except (module.ProxyError, module.ProxyConfigError) as exc:
+            channel.close()
+            raise ConnectError(f"代理连接失败（{seg.origin} → {seg.entry.alias}）: {exc}") from None
+        except BaseException:
+            channel.close()
+            raise
         self.log(f"{seg.origin} → {seg.entry.alias} 经 {kind} 代理 {proxy['host']}:{proxy['port']} 握手成功")
         return _Preloaded(sock, rest)
 
-    def _auth(self, paramiko, seg, sock):
+    def _auth(self, paramiko, seg, hostname, identities, sock):
         entry, target = seg.entry, seg.target
         routed = entry is not target  # 用户名路由：登录名为 <账号>/<目标IP>/any
         username = f"{entry.user}/{target.host}/any" if routed else entry.user
         password = entry.password or None
-        hostname, identities = ssh_config_for(entry.host)
         client = paramiko.SSHClient()
-        client.load_host_keys(known_hosts_path())
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        # 只读入记录、不登记文件名：Paramiko 不会再整体重写 known_hosts，
+        # 新主机由 accept_new_policy 追加一行
+        load_known_hosts(client.get_host_keys(), known_hosts_path())
+        client.set_missing_host_key_policy(accept_new_policy())
         try:
             client.connect(
                 hostname=hostname,
@@ -548,19 +862,31 @@ class Connection:
                 banner_timeout=30,
                 auth_timeout=30,
             )
+        except ConnectError:
+            client.close()
+            raise
         except paramiko.BadHostKeyException:
-            die(f"[{entry.alias}] 主机密钥与 known_hosts 记录不一致，拒绝连接: {known_hosts_path()}")
+            client.close()
+            raise ConnectError(
+                f"[{entry.alias}] 主机密钥与 known_hosts 记录不一致，拒绝连接: {known_hosts_path()}"
+            ) from None
         except paramiko.AuthenticationException as exc:
+            client.close()
             hint = (
                 "请检查密码"
                 if password
                 else "未找到可用密钥：请配置 password，或在 ~/.ssh 放置默认私钥、使用 ssh-agent"
             )
-            die(f"[{entry.alias}] 认证失败（用户 {username}）: {exc}；{hint}")
+            raise ConnectError(f"[{entry.alias}] 认证失败（用户 {username}）: {exc}；{hint}") from None
         except paramiko.SSHException as exc:
-            die(f"[{entry.alias}] SSH 协商失败: {exc}")
+            client.close()
+            raise ConnectError(f"[{entry.alias}] SSH 协商失败: {exc}") from None
         except OSError as exc:
-            die(f"[{entry.alias}] 连接中断: {exc}")
+            client.close()
+            raise ConnectError(f"[{entry.alias}] 连接中断: {exc}") from None
+        except BaseException:
+            client.close()
+            raise
         client.get_transport().set_keepalive(30)
         self.log(f"已连接 {entry.addr()}" + ("（用户名路由）" if routed else ""))
         return client
@@ -607,9 +933,15 @@ def session_class(pty_module):
 
         def _spawn(self, args):
             self.conn = self.connect()
-            chan = self.conn.client.get_transport().open_session(timeout=CONNECT_TIMEOUT)
-            chan.get_pty(term="dumb", width=TERM_WIDTH, height=TERM_HEIGHT)
-            chan.invoke_shell()
+            try:
+                chan = self.conn.client.get_transport().open_session(timeout=CONNECT_TIMEOUT)
+                chan.get_pty(term="dumb", width=TERM_WIDTH, height=TERM_HEIGHT)
+                chan.invoke_shell()
+            except Exception as exc:
+                # start() 在 _spawn 之后才进入 try，这里自己释放刚建立的连接链
+                self.conn.close()
+                self.conn = None
+                raise ConnectError(f"无法在入口主机打开终端: {exc}") from None
             self.chan = chan
             self.chunks = queue.Queue()
             # 读线程只持有本次 channel 和队列的局部引用，旧线程晚到时不会写进新会话
@@ -709,6 +1041,9 @@ def jump_ping(mux, cp, h, timeout=5):
 def ensure_jump(mux, cp, h, quiet=False):
     """确保连接守护进程已建立到 h 的连接；复用已有连接时不重复提示。"""
     load_paramiko()
+    # 与 POSIX 的 jump_connect 相同：先校验 via 链与代理配置再谈复用，
+    # 配置改坏时已有连接也拒绝
+    mux.jump_validate(cp, h)
     paths = jump_paths(mux, cp, h)
     if jump_ping(mux, cp, h):
         if not quiet:
@@ -773,27 +1108,33 @@ def _request(mux, cp, h, req, timeout, quiet=True):
     try:
         s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
     except OSError:
+        reader.close()
         s.close()
         die("无法向连接守护进程发送请求")
     return s, reader
 
 
 def jump_capture(mux, cp, h, command, timeout):
-    """执行命令并收集输出，返回 {"exit", "output"}；输出合并 stdout 与 stderr。"""
-    r = rpc(
-        mux.jump_sock_file(cp, h),
-        {"cmd": "exec_capture", "command": command, "timeout": timeout},
-        timeout + 30,
-    )
-    if r is None:
+    """执行命令并收集输出，返回 {"exit", "output"}；输出合并 stdout 与 stderr。
+
+    先直接请求，省去一次 ping；只有请求没发出去（守护进程未运行）或守护进程
+    在打开通道前就确认 SSH 已断开（命令尚未执行）时才重连后重试。
+    请求已发出却没有收到结果时命令可能已经执行，不再重试，避免把 `mv`、`rm`
+    之类的命令执行两次。
+    """
+    mux.jump_validate(cp, h)
+    path = mux.jump_sock_file(cp, h)
+    req = {"cmd": "exec_capture", "command": command, "timeout": timeout}
+    r, sent = rpc_sent(path, req, timeout + 30)
+    if (r is None and not sent) or (r is not None and r.get("status") == "disconnected"):
         ensure_jump(mux, cp, h, quiet=True)
-        r = rpc(
-            mux.jump_sock_file(cp, h),
-            {"cmd": "exec_capture", "command": command, "timeout": timeout},
-            timeout + 30,
-        )
+        r, sent = rpc_sent(path, req, timeout + 30)
     if r is None:
-        die("无法连接连接守护进程")
+        die(
+            "连接守护进程在执行期间无响应，命令可能已执行，未重试"
+            if sent
+            else "无法连接连接守护进程"
+        )
     if r.get("status") != "ok":
         die(r.get("error", "未知错误"))
     return {"exit": r["exit"], "output": r["output"]}
@@ -824,6 +1165,7 @@ def jump_exec(mux, cp, h, command):
         sys.stderr.buffer.flush()
         die(f"连接守护进程无响应，命令结果不完整: {exc}")
     finally:
+        reader.close()
         s.close()
 
 
@@ -847,6 +1189,7 @@ def jump_stream(mux, cp, h, action, command, file, timeout):
         # 守护进程中途退出：按失败返回，上层会给出传输失败信息并保留原文件
         return {"status": "error", "exit": None, "error": f"连接守护进程无响应: {exc}"}
     finally:
+        reader.close()
         s.close()
 
 
@@ -910,47 +1253,62 @@ def jump_daemon_main(mux, alias):
         # 启动器把本进程标准输出重定向到日志，该句柄活到进程退出，Windows 上
         # 期间日志文件无法删除。换成独立句柄交给 _jump_serve 在端点移除前关闭。
         redirect = open(paths["log"], "a", buffering=1, encoding="utf-8")
-        try:
-            sys.stdout.close()
-            sys.stderr.close()
-        except (OSError, ValueError, AttributeError):
-            pass
-        sys.stdout = sys.stderr = redirect
+        adopt_log(redirect)
         return _jump_serve(mux, cp, alias, paths, redirect=redirect)
 
 
 def _jump_serve(mux, cp, alias, paths, connect=None, redirect=None):
     """`redirect` 是进程入口为替代继承句柄而打开的日志句柄，退出时先关闭再移除端点。"""
     logf = open(paths["log"], "a", buffering=1, encoding="utf-8")
+    guard = threading.Lock()
+    log_closed = False
 
     def log(msg):
-        logf.write(time.strftime("[%H:%M:%S] ") + msg + "\n")
+        with guard:
+            if log_closed:
+                return
+            try:
+                logf.write(time.strftime("[%H:%M:%S] ") + msg + "\n")
+            except (OSError, ValueError):
+                pass
+
+    def close_logs():
+        nonlocal log_closed
+        with guard:
+            log_closed = True
+            try:
+                logf.close()
+            except OSError:
+                pass
+            if redirect is not None:
+                try:
+                    redirect.close()
+                except OSError:
+                    pass
 
     unlink_quiet(paths["err"])
+    conn = None
+    srv = None
     try:
-        load_paramiko()
-        conn = connect() if connect is not None else new_connection(mux, cp, alias, log)
-        conn.connect()
-    except (Exception, SystemExit) as exc:
-        detail = "启动中断(详见日志)" if isinstance(exc, SystemExit) else str(exc)
-        with open(paths["err"], "w", encoding="utf-8") as f:
-            f.write(detail)
-        log(f"建立连接失败: {detail}")
-        logf.close()
-        return 1
-    secret = new_secret()
-    try:
-        srv = listen(paths["endpoint"], secret)
-    except OSError as exc:
-        conn.close()
-        log(f"监听创建失败: {exc}")
-        logf.close()
-        return 1
-    srv.settimeout(1.0)
-    state = {"last": time.time(), "active": 0, "stop": False}
-    guard = threading.Lock()
-    log(f"连接守护进程就绪，端点 {paths['endpoint']}")
-    try:
+        try:
+            load_paramiko()
+            conn = connect() if connect is not None else new_connection(mux, cp, alias, log)
+            conn.connect()
+        except (Exception, SystemExit) as exc:
+            detail = "启动中断(详见日志)" if isinstance(exc, SystemExit) else str(exc)
+            with open(paths["err"], "w", encoding="utf-8") as f:
+                f.write(detail)
+            log(f"建立连接失败: {detail}")
+            return 1
+        secret = new_secret()
+        try:
+            srv = listen(paths["endpoint"], secret)
+        except OSError as exc:
+            log(f"监听创建失败: {exc}")
+            return 1
+        srv.settimeout(1.0)
+        state = {"last": time.time(), "active": 0, "stop": False}
+        log(f"连接守护进程就绪，端点 {paths['endpoint']}")
         while True:
             with guard:
                 if state["stop"]:
@@ -958,6 +1316,11 @@ def _jump_serve(mux, cp, alias, paths, connect=None, redirect=None):
                 idle = state["active"] == 0 and time.time() - state["last"] > mux.PERSIST
             if idle:
                 log(f"空闲超过 {mux.PERSIST} 秒,退出")
+                break
+            if not conn.alive():
+                # 远端重启或网络中断：守护进程退出，下一条命令由 ensure_jump 重新连接。
+                # 否则 ping 仍然成功，失败的请求还会刷新空闲计时，连接一直无法恢复
+                log("SSH 连接已断开,退出")
                 break
             try:
                 client_sock = accept(srv, secret)
@@ -976,25 +1339,30 @@ def _jump_serve(mux, cp, alias, paths, connect=None, redirect=None):
                 daemon=True,
             ).start()
     finally:
-        srv.close()
-        conn.close()
-        log("连接守护进程退出")
-        logf.close()
-        if redirect is not None:
-            redirect.close()
-        # 端点最后移除：客户端等它消失时，日志等文件句柄已全部释放；
-        # 删除带重试，失败时残留由 ensure_jump 的重新拉起兜底
-        unlink_quiet(paths["endpoint"])
+        if srv is not None:
+            srv.close()
+        if conn is not None:
+            conn.close()
+        if srv is not None:
+            log("连接守护进程退出")
+        close_logs()
+        if srv is not None:
+            # 端点最后移除：客户端等它消失时，日志等文件句柄已全部释放；
+            # 删除带重试，失败时残留由 ensure_jump 的重新拉起兜底
+            unlink_quiet(paths["endpoint"])
     return 0
 
 
+class _ClientDisconnected(Exception):
+    """本机 IPC 客户端断开连接。"""
+
+
 def _jump_handle(mux, alias, conn, sock, secret, state, guard, log):
+    reader = None
     try:
-        # 认证前设短超时：连上后不发数据的连接不能占住线程、阻止空闲退出；
+        # 认证前用总时限约束整行读取：慢速分片发送也不能长期占住线程、阻止空闲退出；
         # 认证后恢复阻塞模式，按各请求自身的期限控制
-        sock.settimeout(IPC_AUTH_TIMEOUT)
-        reader = sock.makefile("rb")
-        line = reader.readline(4_000_000)
+        line, reader = _read_request_line(sock, IPC_AUTH_TIMEOUT)
         try:
             req = json.loads(line.decode())
         except (ValueError, UnicodeDecodeError):
@@ -1005,12 +1373,32 @@ def _jump_handle(mux, alias, conn, sock, secret, state, guard, log):
         sock.settimeout(None)
         cmd = req.get("cmd")
         if cmd == "ping":
-            sock.sendall(json.dumps({"status": "ok", "alias": alias}).encode() + b"\n")
+            if conn.alive():
+                sock.sendall(json.dumps({"status": "ok", "alias": alias}).encode() + b"\n")
+            else:
+                # 主循环最多 1 秒后发现并退出；这里先拒绝复用，客户端等待后重新启动
+                sock.sendall(
+                    json.dumps({"status": "error", "error": "SSH 连接已断开"}, ensure_ascii=False).encode()
+                    + b"\n"
+                )
+                with guard:
+                    state["stop"] = True
         elif cmd == "stop":
             sock.sendall(b'{"status":"ok"}\n')
             with guard:
                 state["stop"] = True
         elif cmd == "exec_capture":
+            if not conn.alive():
+                # 尚未打开命令通道，命令确定未执行，通知客户端安全触发重连
+                sock.sendall(
+                    json.dumps(
+                        {"status": "disconnected", "error": "SSH 连接已断开"}, ensure_ascii=False
+                    ).encode()
+                    + b"\n"
+                )
+                with guard:
+                    state["stop"] = True
+                return
             result = _capture(conn, req["command"], req.get("timeout", 120))
             sock.sendall(json.dumps(result, ensure_ascii=False).encode() + b"\n")
         elif cmd == "exec":
@@ -1026,6 +1414,8 @@ def _jump_handle(mux, alias, conn, sock, secret, state, guard, log):
     except Exception as exc:
         log(f"处理请求出错: {type(exc).__name__}: {exc}")
     finally:
+        if reader is not None:
+            reader.close()
         try:
             sock.close()
         except OSError:
@@ -1054,8 +1444,8 @@ def _capture(conn, command, timeout):
     def drain():
         try:
             stderr.append(chan.makefile_stderr("rb").read())
-        except socket.timeout:
-            pass  # 命令超时由主线程统一报告
+        except (socket.timeout, OSError, EOFError):
+            pass  # 超时或中断由主线程统一报告
 
     # stderr 与 stdout 并发读取：命令先写满 stderr 窗口（约 2MB）时，
     # 顺序读取会在 stdout 关闭前死锁
@@ -1074,6 +1464,8 @@ def _capture(conn, command, timeout):
         return {"status": "error", "error": f"命令通道中断: {exc}"}
     chan.close()
     worker.join(5)
+    if code < 0:
+        return {"status": "error", "error": "命令通道在返回退出码前中断"}
     return {
         "status": "ok",
         "exit": code,
@@ -1093,26 +1485,43 @@ def _exec_stream(conn, sock, command):
             if chan.recv_ready():
                 data = chan.recv(65536)
                 if data:
-                    send_frame(sock, b"O", data)
+                    try:
+                        send_frame(sock, b"O", data)
+                    except OSError:
+                        raise _ClientDisconnected
                     moved = True
             if chan.recv_stderr_ready():
                 data = chan.recv_stderr(65536)
                 if data:
-                    send_frame(sock, b"E", data)
+                    try:
+                        send_frame(sock, b"E", data)
+                    except OSError:
+                        raise _ClientDisconnected
                     moved = True
-            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+            if (chan.eof_received or chan.closed) and not chan.recv_ready() and not chan.recv_stderr_ready():
+                # 以 EOF 为准：OpenSSH 可能先发 exit-status，管道里剩余的输出随后才到。
+                # EOF 之前的数据包按顺序处理，收到 EOF 时已全部进入缓冲
                 break
             if not moved:
                 time.sleep(0.005)
         code = chan.recv_exit_status()
-    except OSError:
+    except _ClientDisconnected:
         chan.close()  # 客户端已断开，关闭通道让远端命令收到挂断
         return
     except Exception as exc:
         chan.close()
-        send_frame(sock, b"R", json.dumps({"status": "error", "error": f"命令通道中断: {exc}"}).encode())
+        send_frame(
+            sock, b"R", json.dumps({"status": "error", "error": f"命令通道中断: {exc}"}, ensure_ascii=False).encode()
+        )
         return
     chan.close()
+    if code < 0:
+        send_frame(
+            sock,
+            b"R",
+            json.dumps({"status": "error", "error": "命令通道在返回退出码前中断"}, ensure_ascii=False).encode(),
+        )
+        return
     send_frame(sock, b"R", json.dumps({"status": "ok", "exit": code}).encode())
 
 
@@ -1126,15 +1535,36 @@ def _stream(conn, sock, reader, req):
     except Exception as exc:
         send_frame(sock, b"R", json.dumps({"status": "error", "error": f"无法打开文件流通道: {exc}"}).encode())
         return
+    sock.settimeout(timeout)
     try:
         if action == "push":
+            # 远端命令可能不读标准输入就先退出（如目标目录不可写）。此时继续
+            # 读完客户端的数据帧并丢弃，再把远端的退出码和标准错误交回去；
+            # 直接断开会让客户端只看到“守护进程无响应”
+            broken = False
             while True:
-                kind, data = recv_frame(reader)
+                try:
+                    kind, data = recv_frame(reader)
+                except socket.timeout:
+                    raise
+                except (ConnectionError, OSError):
+                    raise _ClientDisconnected
                 if kind == b"D":
-                    chan.sendall(data)
+                    if broken:
+                        continue
+                    try:
+                        chan.sendall(data)
+                    except socket.timeout:
+                        raise
+                    except (OSError, EOFError):
+                        broken = True
                 elif kind == b"Z":
                     break
-            chan.shutdown_write()
+            if not broken:
+                try:
+                    chan.shutdown_write()
+                except (OSError, EOFError):
+                    pass  # 小文件写入缓冲后远端提前关闭通道时，仍继续读取退出码与 stderr
             chan.makefile("rb").read()  # 丢弃远端标准输出
             error = chan.makefile_stderr("rb").read().decode("utf-8", "replace").strip()
         else:
@@ -1142,25 +1572,36 @@ def _stream(conn, sock, reader, req):
                 data = chan.recv(65536)
                 if not data:
                     break
-                send_frame(sock, b"D", data)
-            error = chan.recv_stderr(65536).decode("utf-8", "replace").strip()
+                try:
+                    send_frame(sock, b"D", data)
+                except socket.timeout:
+                    raise
+                except OSError:
+                    raise _ClientDisconnected
+            error = chan.makefile_stderr("rb").read().decode("utf-8", "replace").strip()
         code = chan.recv_exit_status()
     except socket.timeout:
         chan.close()
-        send_frame(sock, b"R", json.dumps({"status": "error", "error": f"文件流超过 {timeout} 秒未完成"}).encode())
+        send_frame(
+            sock, b"R", json.dumps({"status": "error", "error": f"文件流超过 {timeout} 秒未完成"}, ensure_ascii=False).encode()
+        )
         return
-    except (ConnectionError, OSError):
+    except _ClientDisconnected:
         chan.close()
         return  # 客户端断开
     except Exception as exc:
         chan.close()
-        send_frame(sock, b"R", json.dumps({"status": "error", "error": f"文件流通道中断: {exc}"}).encode())
+        send_frame(
+            sock, b"R", json.dumps({"status": "error", "error": f"文件流通道中断: {exc}"}, ensure_ascii=False).encode()
+        )
         return
     chan.close()
-    if code:
+    if code < 0:
+        result = {"status": "error", "exit": None, "error": error[-300:] or "文件流通道在返回退出码前中断"}
+    elif code:
         result = {"status": "error", "exit": code}
     else:
         result = {"status": "ok", "exit": code}
-    if code or error:
+    if code > 0 or (code == 0 and error):
         result["error"] = error[-300:]
     send_frame(sock, b"R", json.dumps(result, ensure_ascii=False).encode())

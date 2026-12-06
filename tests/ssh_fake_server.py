@@ -276,6 +276,11 @@ class FakeHost:
 
     def close(self):
         HOSTS_BY_PORT.pop(self.port, None)
+        # Linux 上仅 close 不会唤醒阻塞在 accept 的线程，监听仍然有效；先 shutdown
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.listener.close()
 
     def accept_loop(self):
@@ -313,6 +318,24 @@ class FakeHost:
         # 线程在 exec 应答发出前就可能结束并关闭 channel，客户端的
         # exec_command 会因此报错；先让应报文先行
         time.sleep(0.05)
+        if command == "__late_output__":
+            # 模拟 OpenSSH 的时序：先发 exit-status，管道里剩余的输出随后才到
+            try:
+                channel.send_exit_status(0)
+                time.sleep(0.3)
+                channel.sendall(b"late\n")
+                channel.close()
+            except (OSError, EOFError):
+                pass
+            return
+        if command == "__drop_no_exit__":
+            # 模拟通道未返回 exit-status 即异常关闭，客户端不应误判为成功
+            try:
+                channel.sendall(b"partial\n")
+                channel.close()
+            except (OSError, EOFError):
+                pass
+            return
         machine = FakeMachine(self, channel.get_transport().get_username() or self.user)
         try:
             code, out, err, _ = machine.run_line(command, stdin=lambda: channel.makefile("rb").read())
