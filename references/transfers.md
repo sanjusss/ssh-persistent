@@ -17,7 +17,7 @@
 | `stream` | 通过 `ssh -T` 直接传输二进制，仅适用于 `jump`。 |
 | `base64` | 分块编码传输；依次探测原生 `base64`、`OpenSSL`、Python 3，没有可用工具时报错。 |
 | `octal` | 上传使用 shell 的 `printf` 八进制转义；下载使用 `od` 十六进制输出。 |
-| `scp`（默认） | 使用传统 `SCP` 协议，见[使用 `scp`](#使用-scp) 一节。 |
+| `scp`（`Linux`/`macOS` 默认） | 使用传统 `SCP` 协议，见[使用 `scp`](#使用-scp) 一节。 |
 | `hybrid` | 多级路径按段选择方式；每个远端段由外层主机上的临时脚本直接执行。 |
 
 ```bash
@@ -26,7 +26,7 @@
 "<技能目录>/ssh-mux.sh" push A ./archive.bin /tmp/ --transport scp
 ```
 
-不指定 `--transport` 时使用 `scp`。没有可用的 `scp` 时，显式指定 `auto`、`stream`、`base64` 或 `octal`：编码数据沿已登录的终端直接到达目标主机，不需要 `[local]`、本机 SSH 服务或暂存主机，也不要求中转机安装编码工具。
+不指定 `--transport` 时，`Linux`/`macOS` 使用 `scp`，`Windows` 使用 `auto`（本机没有 `scp`；`jump` 模式显式指定 `scp` 时也由等价的 SSH 文件流代替，见 [Windows 运行说明](windows.md)）。没有可用的 `scp` 时，显式指定 `auto`、`stream`、`base64` 或 `octal`：编码数据沿已登录的终端直接到达目标主机，不需要 `[local]`、本机 SSH 服务或暂存主机，也不要求中转机安装编码工具。
 
 多级跳板需要按段选择方式时，使用 `--transport hybrid`，详见[混合传输](hybrid-transfers.md)；除 `hybrid` 外的方式都作用于整次操作。
 

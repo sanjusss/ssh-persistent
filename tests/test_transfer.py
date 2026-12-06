@@ -4,6 +4,7 @@ import configparser
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -11,6 +12,9 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+
+if os.name == "nt":
+    raise unittest.SkipTest("依赖 POSIX 的 pty/ssh/scp/sshpass 模拟程序；Windows 原生后端由 test_windows.py 覆盖")
 
 
 def load_mux():

@@ -6,7 +6,7 @@
 
 ## 安装与快速开始
 
-需要 Linux 或 `macOS`、Python 3.7 或更新版本，以及 `ssh` 命令；默认文件传输还需要 `scp`，使用 `--transport auto` 等新方式时可省略。脚本只使用 Python 标准库，无需安装 Python 依赖包。所有系统都可以通过 `ssh-mux.sh` 调用：`Windows` 的 `bash` 环境（`Git Bash` 等）会自动经 `WSL` 运行；`Windows` 没有 `bash` 时（`PowerShell`/`cmd`）改用 `ssh-mux.bat`，准备步骤见 [Windows 运行说明](references/windows.md)。
+`Linux` 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh` 命令；默认文件传输还需要 `scp`，使用 `--transport auto` 等新方式时可省略，脚本只使用 Python 标准库。`Windows` 无需 `WSL`，原生运行：需要 Python 3.10 或更新版本和 `Paramiko` 依赖（`python -m pip install paramiko`），不需要本机 `ssh`、`sshpass` 或 `scp`。所有系统都可以通过 `ssh-mux.sh` 调用（`Windows` 的 `Git Bash` 等环境会自动选择原生 Python）；`Windows` 没有 `bash` 时（`PowerShell`/`cmd`）改用 `ssh-mux.bat`，准备步骤见 [Windows 运行说明](references/windows.md)。
 
 下面演示直接连接服务器。`jump` 模式使用密码登录时，本机还需要 `sshpass`，用于自动填写密码；使用密钥登录时，省略 `--password`。
 
@@ -41,7 +41,7 @@ cd ssh-persistent
 
 | 要做的事 | 查看位置 |
 | --- | --- |
-| 使用 `Windows`、安装 `WSL` 或转换本地路径 | [Windows 运行说明](references/windows.md) |
+| 在 `Windows` 上运行、安装依赖或转换本地路径 | [Windows 运行说明](references/windows.md) |
 | 配置直连、跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 执行命令、设置超时、使用独立会话 | [执行命令](SKILL.md#执行命令) |
 | 上传、下载文件，配置暂存主机 | [文件传输](references/transfers.md) |
@@ -51,11 +51,11 @@ cd ssh-persistent
 
 ## 文件说明
 
-`SKILL.md` 保存常用操作和关键约束，`references/` 保存按场景读取的详细说明，`hosts.conf.example` 说明配置字段。`ssh-mux.py` 管理连接与命令，`ssh_transfer.py` 实现无需 `scp` 的文件传输。`ssh_hybrid.py` 和 `ssh_worker.py` 分别负责混合传输调度与远端执行，`ssh_pty.py` 提供共用终端控制，`ssh_proxy.py` 提供共用的 `HTTP`/`SOCKS5` 代理握手。`ssh-mux.sh` 和 `ssh-mux.bat` 负责环境检查和路径转换。运行脚本位于技能根目录，回归测试放在 `tests/` 中。
+`SKILL.md` 保存常用操作和关键约束，`references/` 保存按场景读取的详细说明，`hosts.conf.example` 说明配置字段。`ssh-mux.py` 管理连接与命令，`ssh_transfer.py` 实现无需 `scp` 的文件传输。`ssh_hybrid.py` 和 `ssh_worker.py` 分别负责混合传输调度与远端执行，`ssh_pty.py` 提供共用终端控制，`ssh_proxy.py` 提供共用的 `HTTP`/`SOCKS5` 代理握手，`ssh_win.py` 是 Windows 原生后端（仅 Windows 本机加载，不部署到远端）。`ssh-mux.sh` 和 `ssh-mux.bat` 负责环境检查和路径转换。运行脚本位于技能根目录，回归测试放在 `tests/` 中。
 
 ## 本地测试
 
-运行 `python3 -m unittest discover -s tests -v`。测试使用临时目录、本地 shell 和模拟连接；旧传输测试使用本机 `scp`，新传输测试使用不含 `scp` 的工具路径。测试不读取真实主机配置或连接远程服务器。Windows 路径转换使用模拟程序验证；批处理脚本仍需在真实 Windows 环境验证。
+运行 `python3 -m unittest discover -s tests -v`。测试使用临时目录、本地 shell 和模拟连接；旧传输测试使用本机 `scp`，新传输测试使用不含 `scp` 的工具路径。测试不读取真实主机配置或连接远程服务器。依赖 POSIX 模拟程序的测试在 Windows 上自动跳过，Windows 原生后端由 `tests/test_windows.py`（内置假 SSH 服务器）覆盖。设置 `SSH_MUX_IT_HOST`、`SSH_MUX_IT_USER`、`SSH_MUX_IT_PASSWORD`（可选 `SSH_MUX_IT_PORT`）后，`tests/test_integration_windows.py` 会对真实服务器做集成验证，远端只在 `/tmp` 下建临时目录。
 
 ## 许可证
 

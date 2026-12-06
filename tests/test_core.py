@@ -26,6 +26,7 @@ mux = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mux)
 
 
+@unittest.skipIf(os.name == "nt", "依赖本机 pty/ssh 模拟；Windows 原生路径由 test_windows.py 覆盖")
 class IsolatedRuntimeTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ssh-mux-test-")
@@ -438,6 +439,7 @@ class DaemonBootTimeoutTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("bash"), "需要本地 Bash 模拟交互式 SSH 会话")
+@unittest.skipIf(os.name == "nt", "依赖本机 pty/ssh 模拟；Windows 原生路径由 test_windows.py 覆盖")
 class PtySessionTest(unittest.TestCase):
     def make_session(self, nested=False):
         plan = [

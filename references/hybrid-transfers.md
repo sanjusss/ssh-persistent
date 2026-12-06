@@ -1,6 +1,6 @@
 # 多级跳板混合传输
 
-需要不同传输段采用不同方式时，显式使用 `--transport hybrid`。不指定 `--transport` 时使用 `scp`；`auto` 对整次操作自动选择一种方式，不按段区分。
+需要不同传输段采用不同方式时，显式使用 `--transport hybrid`。不指定 `--transport` 时，`Linux`/`macOS` 使用 `scp`，`Windows` 使用 `auto`（见 [Windows 运行说明](windows.md)）；`auto` 对整次操作自动选择一种方式，不按段区分。
 
 ## 使用方式
 
@@ -21,7 +21,7 @@
 
 `@local` 指运行工具的本机，与反向 SSH 登录配置 `[local]` 分开。`--leg` 可以重复出现，也支持 `--leg=A:B=scp`。仅允许登录链中相邻的文件端点，不包含只提供用户名路由的堡垒机。
 
-每段可指定 `auto`、`scp`、`stream`、`base64` 或 `octal`。未知端点、重复指定或指定方式不可用时报错。`--leg` 和 `--plan` 必须与 `--transport hybrid` 一起使用。
+每段可指定 `auto`、`scp`、`stream`、`base64` 或 `octal`。`Windows` 上 `@local` 首段不支持 `scp`，请改用 `stream`。未知端点、重复指定或指定方式不可用时报错。`--leg` 和 `--plan` 必须与 `--transport hybrid` 一起使用。
 
 没有显式分段且全链都是标准跳板时，合并为本机与目标之间的一段。含终端限制时按可操作文件的主机分段。首个端点选择终端编码时，无需本机 SSH 服务或 `[local]`。
 

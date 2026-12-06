@@ -19,6 +19,23 @@ import tempfile
 import time
 import zipfile
 
+IS_WINDOWS = os.name == "nt"
+
+
+def unlink_local(path, timeout=1.0):
+    """删除本机临时文件；Windows 上过滤驱动可能瞬态占用刚写完的文件。"""
+    deadline = time.time() + timeout
+    while True:
+        try:
+            os.unlink(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.time() >= deadline:
+                return
+            time.sleep(0.05)
+
 
 def module_file(name):
     spec = importlib.util.spec_from_file_location(
@@ -146,6 +163,10 @@ class Endpoint:
             return self.owner.mux.shell_exec(
                 self.host.alias, self.session, command, max(1, math.ceil(limit))
             )
+        mux = self.owner.mux
+        if IS_WINDOWS:
+            # 本机没有 ssh/scp 子进程：经连接守护进程的 channel 执行
+            return mux._win.jump_capture(mux, self.owner.cp, self.host, command, limit)
         result = subprocess.run(
             self.ssh_args(command),
             stdin=subprocess.DEVNULL,
@@ -167,6 +188,12 @@ class Endpoint:
     def stream(self, action, path, file, limit):
         qpath = shlex.quote(path)
         command = f"cat > {qpath}" if action == "push" else f"cat < {qpath}"
+        mux = self.owner.mux
+        if IS_WINDOWS:
+            result = mux._win.jump_stream(mux, self.owner.cp, self.host, action, command, file, limit)
+            if result.get("status") != "ok":
+                raise TransferError("本机与端点之间的 SSH 文件流失败")
+            return
         result = subprocess.run(
             self.ssh_args(command),
             stdin=file if action == "push" else subprocess.DEVNULL,
@@ -192,14 +219,22 @@ class Endpoint:
         self.worker.deadline = self.owner.deadline
         return self.worker.metadata(path)
 
-    def put_bytes(self, data, remote):
-        with tempfile.NamedTemporaryFile(dir=self.owner.local_dir) as file:
+    def _local_input(self, data):
+        """本机临时输入文件：写入后立即关闭，Windows 上未关闭的临时文件无法再次打开。"""
+        fd, path = tempfile.mkstemp(dir=self.owner.local_dir)
+        with os.fdopen(fd, "wb") as file:
             file.write(data)
-            file.flush()
+        return path
+
+    def put_bytes(self, data, remote):
+        path = self._local_input(data)
+        try:
             worker = Transfer(
                 self.execute, self.stream if self.jump else None, self.owner.remaining()
             )
-            worker.push(file.name, remote, "stream" if self.jump else "auto")
+            worker.push(path, remote, "stream" if self.jump else "auto")
+        finally:
+            unlink_local(path)
 
     def put_private(self, data, remote):
         """含秘密内容的专用输入通道，与普通上传分开。
@@ -208,11 +243,12 @@ class Endpoint:
         私有输入请求，正文不进入命令、脚本正文、回显或日志。
         """
         if self.jump:
-            with tempfile.NamedTemporaryFile(dir=self.owner.local_dir) as file:
-                file.write(data)
-                file.flush()
+            path = self._local_input(data)
+            try:
                 worker = Transfer(self.execute, self.stream, self.owner.remaining())
-                worker.push(file.name, remote, "stream")
+                worker.push(path, remote, "stream")
+            finally:
+                unlink_local(path)
             return
         mux = self.owner.mux
         mux.ensure_daemon(self.host.alias, self.session)
@@ -409,7 +445,8 @@ class Coordinator:
                     ]
                     == 0
                 )
-                if shutil.which("scp") and remote:
+                # Windows 本机不运行 scp：本机段一律使用 SSH 文件流
+                if not IS_WINDOWS and shutil.which("scp") and remote:
                     try:
                         self.local_sample(endpoint, "scp")
                         return "scp"
@@ -425,6 +462,8 @@ class Coordinator:
             endpoint.worker.codec(self.action, choice)
         if choice == "scp":
             if endpoint.jump:
+                if IS_WINDOWS:
+                    raise TransferError("Windows 本机段不支持 scp，请改用 stream")
                 if (
                     not shutil.which("scp")
                     or endpoint.execute("command -v scp >/dev/null", 10)["exit"]
@@ -462,21 +501,19 @@ class Coordinator:
                 elif mode == "scp":
                     output, error = io.StringIO(), io.StringIO()
                     try:
-                        # 括号式多上下文 with 需要 Python 3.9+，项目最低 3.7
-                        with (
-                            contextlib.redirect_stdout(output),
-                            contextlib.redirect_stderr(error),
-                        ):
-                            code = self.mux.transfer_file(
-                                self.cp,
-                                endpoint.host,
-                                action,
-                                src,
-                                dst,
-                                endpoint.session,
-                                self.remaining(),
-                                "scp",
-                            )
+                        # 逐条 with 嵌套：括号式多上下文需要 Python 3.9+，项目最低 3.7
+                        with contextlib.redirect_stdout(output):
+                            with contextlib.redirect_stderr(error):
+                                code = self.mux.transfer_file(
+                                    self.cp,
+                                    endpoint.host,
+                                    action,
+                                    src,
+                                    dst,
+                                    endpoint.session,
+                                    self.remaining(),
+                                    "scp",
+                                )
                         if code:
                             raise TransferError("首段 SCP 样本传输失败")
                     except SystemExit:
@@ -525,14 +562,18 @@ class Coordinator:
             def expired(signum, frame):
                 raise TransferError("混合传输或清理超过总超时")
 
-            previous = signal.signal(signal.SIGALRM, expired)
-            signal.setitimer(signal.ITIMER_REAL, self.remaining())
+            # Windows 没有 SIGALRM：总超时由各步的 remaining() 与子进程/通道超时保证
+            alarmed = hasattr(signal, "SIGALRM")
+            previous = signal.signal(signal.SIGALRM, expired) if alarmed else None
+            if alarmed:
+                signal.setitimer(signal.ITIMER_REAL, self.remaining())
             try:
                 return self.perform()
             finally:
                 self.cleaning = True
                 self.cleanup_deadline = time.monotonic() + 30
-                signal.setitimer(signal.ITIMER_REAL, 30)
+                if alarmed:
+                    signal.setitimer(signal.ITIMER_REAL, 30)
                 try:
                     # 先停止所有可能写入的任务，再清理作为接收端的暂存文件。
                     stopped = [
@@ -554,8 +595,9 @@ class Coordinator:
                                 except (Exception, SystemExit):
                                     pass
                 finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
-                    signal.signal(signal.SIGALRM, previous)
+                    if alarmed:
+                        signal.setitimer(signal.ITIMER_REAL, 0)
+                        signal.signal(signal.SIGALRM, previous)
 
     def perform(self):
         local_path = self.src if self.action == "push" else self.dst
@@ -689,4 +731,4 @@ class Coordinator:
             return 0
         finally:
             if staged_local is not None:
-                os.unlink(staged_local)
+                unlink_local(staged_local)

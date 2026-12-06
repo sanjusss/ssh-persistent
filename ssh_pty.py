@@ -1,9 +1,7 @@
 """本机与远端执行器共用的终端控制模块，兼容 Python 3.4。"""
 
 import base64
-import fcntl
 import os
-import pty
 import random
 import re
 import select
@@ -11,8 +9,14 @@ import shlex
 import string
 import struct
 import subprocess
-import termios
 import time
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows 没有伪终端接口，本机后端覆写 `_spawn`/`_pump`/`_write`
+    fcntl = pty = termios = None
 
 AUTH_STEP_TIMEOUT = 30
 DEBUG_PTY = bool(os.environ.get("SSH_MUX_DEBUG"))
@@ -90,6 +94,10 @@ class PtySession:
             data = b""
         if not data:
             raise ConnectionError("通道已关闭(对端退出或网络断开)")
+        self._feed(data)
+
+    def _feed(self, data):
+        """把一段终端数据加入缓冲；Windows 后端的读线程也经这里进入缓冲。"""
         if DEBUG_PTY and not self.log_hold:
             self.log("pty>> " + repr(data[-2000:]))
         self.buf += data
@@ -153,12 +161,23 @@ class PtySession:
         time.sleep(0.2)
         self.buf = b""
 
-    def start(self):
-        # 首步支持可选 meta：先经钩子准备本机资源（跳板前缀、代理凭据），
-        # 钩子可返回追加到首步的 ssh 参数
-        extra0 = self.before_start() if self.before_start is not None else None
-        args = list(self.plan[0][0]) + list(extra0 or [])
-        auth = self.plan[0][1]
+    def _child_env(self):
+        """启动子进程前移除残留的同名代理变量，代理凭据不经环境传递。"""
+        env = dict(os.environ)
+        for name in ("SSH_MUX_PROXY_USER", "SSH_MUX_PROXY_PASS"):
+            env.pop(name, None)
+        return env
+
+    def _connected(self):
+        """会话是否可用；Windows 后端没有 master fd，按 channel 判断。"""
+        return self.master is not None
+
+    def _local_auth(self, auth):
+        """首个 ssh 自身的认证序列；默认与计划相同。"""
+        return auth
+
+    def _spawn(self, args):
+        """启动首个 ssh 并接上本机伪终端；Windows 后端覆写为 channel。"""
         m, s = pty.openpty()
         # 窗口调大,减少折行对输出解析的干扰
         fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 220, 0, 0))
@@ -169,21 +188,25 @@ class PtySession:
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        # 启动子进程前移除残留的同名代理变量，代理凭据不经环境传递
-        env = dict(os.environ)
-        for name in ("SSH_MUX_PROXY_USER", "SSH_MUX_PROXY_PASS"):
-            env.pop(name, None)
         self.proc = subprocess.Popen(
             args,
             stdin=s,
             stdout=s,
             stderr=s,
-            env=env,
+            env=self._child_env(),
             preexec_fn=_preexec,
             close_fds=True,
         )
         os.close(s)
         self.master = m
+
+    def start(self):
+        # 首步支持可选 meta：先经钩子准备本机资源（跳板前缀、代理凭据），
+        # 钩子可返回追加到首步的 ssh 参数
+        extra0 = self.before_start() if self.before_start is not None else None
+        args = list(self.plan[0][0]) + list(extra0 or [])
+        auth = self._local_auth(self.plan[0][1])
+        self._spawn(args)
         try:
             self._authenticate(auth)
             self._settle()
@@ -310,7 +333,7 @@ class PtySession:
         `eval` 在当前 shell 执行，因此保留目录和环境变量。`password` 用于应答提示。
         """
         tok = rand_token()
-        if self.master is None:
+        if not self._connected():
             # 上次超时后重建失败，会话不可用，先尝试重新登录
             self.rebuild()
         xs = "__XS_{}__".format(tok).encode()
@@ -385,6 +408,9 @@ class PtySession:
         self.close()
         self.start()
 
+    def _release(self):
+        """进程结束、终端关闭后释放后端资源（如连接链）。"""
+
     def close(self):
         try:
             if self.proc and self.proc.poll() is None:
@@ -399,3 +425,4 @@ class PtySession:
             pass
         self.master = None
         self.proc = None
+        self._release()

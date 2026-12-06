@@ -11,6 +11,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+if os.name == "nt":
+    raise unittest.SkipTest("依赖 POSIX 的 pty/ssh/scp/sshpass 模拟程序；Windows 原生后端由 test_windows.py 覆盖")
 from unittest import mock
 
 

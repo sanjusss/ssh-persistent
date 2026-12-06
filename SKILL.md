@@ -1,6 +1,6 @@
 ---
 name: ssh-persistent
-description: 通过 SSH 长连接排查远程服务器，适合需要多次执行命令或传输文件的任务。统一经 `ssh-mux.sh` 管理直连、标准跳板机和仅允许交互式登录的堡垒机（内部调用 `ssh-mux.py`），各连接段可分别使用 `HTTP` 或 `SOCKS5` 代理。支持 Linux 和 `macOS`；`Windows` 需在 `WSL` 中运行。
+description: 通过 SSH 长连接排查远程服务器，适合需要多次执行命令或传输文件的任务。统一经 `ssh-mux.sh` 管理直连、标准跳板机和仅允许交互式登录的堡垒机（内部调用 `ssh-mux.py`），各连接段可分别使用 `HTTP` 或 `SOCKS5` 代理。支持 Linux 和 `macOS`；`Windows` 原生运行（Python 3.10+ 与 Paramiko），无需 `WSL`。
 ---
 
 # SSH 长连接管理
@@ -13,7 +13,7 @@ description: 通过 SSH 长连接排查远程服务器，适合需要多次执�
 
 Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文件传输需要 `scp`，使用 `--transport auto` 等方式时可省略。脚本只使用 Python 标准库。`jump` 模式使用密码认证时，本机还需要 `sshpass`；使用密钥时省略密码配置。
 
-`Windows` 经 `WSL` 运行：有 `bash` 时使用 `ssh-mux.sh`，否则使用 `ssh-mux.bat`。在 `Windows` 上操作前，先读 [Windows 运行说明](references/windows.md)。
+`Windows` 原生运行：需要 Python 3.10 或更新版本和 `Paramiko`（`python -m pip install paramiko`），不需要 `WSL`、`ssh`、`sshpass` 或 `scp`。有 `bash`（`Git Bash` 等）时使用 `ssh-mux.sh`，否则使用 `ssh-mux.bat`，命令参数相同（`cmd`/`PowerShell` 的引号写法差异见 Windows 运行说明）。在 `Windows` 上操作前，先读 [Windows 运行说明](references/windows.md)。
 
 | 模式 | 使用场景 |
 | --- | --- |
@@ -30,7 +30,7 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 
 | 何时读取 | 文档 |
 | --- | --- |
-| 使用 `Windows`、准备 `WSL` 或处理路径转换 | [Windows 运行说明](references/windows.md) |
+| 在 `Windows` 上运行、安装依赖或处理本地路径 | [Windows 运行说明](references/windows.md) |
 | 新增或删除主机、配置跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 上传、下载文件或配置暂存主机 | [文件传输](references/transfers.md) |
 | 连接或代理失败、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |

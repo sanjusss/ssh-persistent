@@ -2,23 +2,25 @@
 """ssh-mux：保持 SSH 连接，供后续命令和文件传输使用。
 
 两种连接模式：
-- `jump`：直连或通过标准跳板机，使用 `ControlMaster` 让多个命令共用连接。
+- `jump`：直连或通过标准跳板机。`Linux`/`macOS` 使用 `ControlMaster`
+  让多个命令共用连接；`Windows` 原生后端（ssh_win.py，Python 3.10+ 与
+  Paramiko）由连接守护进程持有连接，`via` 链在进程内转发。
 - `shell`：通过堡垒机的交互式终端登录，由后台进程保持登录状态。
 
 主机信息保存在 INI 配置文件中，命令行通过主机别名选择目标。
-`shell` 模式使用 `pty`（伪终端）模拟终端输入输出，
-命令行工具通过 Unix 套接字与后台进程通信。
+`shell` 模式在 `Linux`/`macOS` 使用 `pty`（伪终端）模拟终端输入输出，
+`Windows` 原生后端用 SSH channel 向堡垒机申请终端。命令行工具通过本机
+套接字与后台进程通信：POSIX 为 Unix 域套接字，`Windows` 为带令牌的
+回环 TCP（端点文件记录端口与令牌）。
 """
 
 import argparse
 import configparser
-import fcntl
 import glob
 import hashlib
 import importlib.util
 import json
 import os
-import pty
 import random
 import re
 import select
@@ -31,12 +33,27 @@ import string
 import struct
 import subprocess
 import sys
-import termios
 import time
+
+IS_WINDOWS = os.name == "nt"
+WIN_PYTHON = (3, 10)  # Windows 原生后端需要的最低版本
+if IS_WINDOWS and sys.version_info >= WIN_PYTHON:
+    # Windows 没有伪终端和 Unix 域套接字，连接由 Paramiko 在进程内完成；
+    # 该模块不随混合传输的执行器部署到远端。
+    _win_spec = importlib.util.spec_from_file_location(
+        "ssh_mux_win",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "ssh_win.py"),
+    )
+    _win = importlib.util.module_from_spec(_win_spec)
+    _win_spec.loader.exec_module(_win)
+else:
+    _win = None
 
 CONFIG_PATH = os.environ.get(
     "SSH_MUX_CONFIG", os.path.expanduser("~/.config/ssh-mux/hosts.conf")
 )
+CONFIG_ENCODING = "utf-8" if IS_WINDOWS else None  # Windows 本地代码页不是 UTF-8，显式指定
+LOG_ENCODING = "utf-8" if IS_WINDOWS else None  # 日志与错误文件同理
 SOCKET_DIR = os.environ.get("SSH_MUX_SOCKET_DIR", "/tmp")
 try:
     PERSIST = int(os.environ.get("SSH_MUX_PERSIST", "600"))  # 空闲自动退出秒数
@@ -95,8 +112,25 @@ def clean_output(data):
     return text
 
 
+def unlink_quiet(path):
+    """删除文件并返回是否成功；文件不存在视为已删除。
+
+    Windows 上杀毒/过滤驱动可能瞬态占用刚写完的文件（占用方不出现在
+    进程列表里），交给 ssh_win 做有界重试；POSIX 保持一次 unlink。
+    """
+    if IS_WINDOWS:
+        return _win.unlink_quiet(path)
+    try:
+        os.unlink(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def runtime_dir():
     """所有连接文件放在当前用户独占的目录中，拒绝符号链接和开放权限。"""
+    if IS_WINDOWS:
+        return _win.runtime_dir()  # 私有性由 ACL 保证
     path = os.path.join(SOCKET_DIR, f"ssh-mux-{os.getuid()}")
     os.makedirs(SOCKET_DIR, exist_ok=True)
     try:
@@ -121,7 +155,7 @@ class Host:
         self.alias = alias
         self.host = sec.get("host", "").strip()
         self.port = parse_int(sec.get("port", "22"), f"[{alias}] 的 `port`")
-        self.user = sec.get("user", "").strip() or os.environ.get("USER") or "root"
+        self.user = sec.get("user", "").strip() or os.environ.get("USER") or os.environ.get("USERNAME") or "root"
         self.password = sec.get("password", "")
         self.via = sec.get("via", "").strip() or None
         self.via_mode = sec.get("via_mode", "jump").strip() or "jump"
@@ -152,7 +186,7 @@ def load_config():
     cp = configparser.ConfigParser(
         interpolation=None
     )  # 禁用变量替换，保留密码中的 % 字符
-    cp.read(CONFIG_PATH)
+    cp.read(CONFIG_PATH, encoding=CONFIG_ENCODING)
     return cp
 
 
@@ -541,6 +575,30 @@ _transfer_module = importlib.util.module_from_spec(_transfer_spec)
 _transfer_spec.loader.exec_module(_transfer_module)
 
 
+def _facade():
+    """把当前模块的函数与常量交给后端模块，兼容脚本执行和 importlib 加载两种入口。"""
+    import types
+
+    return types.SimpleNamespace(**globals())
+
+
+def new_session(plan, log, cp, alias):
+    """创建终端会话：POSIX 启动 ssh 并接上伪终端；Windows 经 Paramiko 连到入口后打开 pty。"""
+    if not IS_WINDOWS:
+        return PtySession(plan, log)
+    meta0 = plan[0][2] if len(plan[0]) > 2 else {}
+    # 终端开在首跳上：混合链先按标准跳板连到末节点（jump_socket），
+    # 其余情况连到链上第一台；之后的跳板在它的终端里用 ssh 登录
+    entry = meta0.get("jump_socket") or shell_hops(build_chain(cp, alias))[0].alias
+
+    def connect():
+        conn = _win.new_connection(_facade(), cp, entry, log)
+        conn.connect()
+        return conn
+
+    return _win.session_class(_pty_module)(plan, log, connect)
+
+
 # ---------- 远端代理程序准备与资源归属 ----------
 
 
@@ -688,6 +746,8 @@ def attach_proxy_support(sess, cp, plan, janitor, holder, cred_ns, log, hinted):
     meta0 = plan[0][2] if len(plan[0]) > 2 else {}
 
     def before_start():
+        if IS_WINDOWS:
+            return []  # 连接与代理握手在 new_session 的 connect 中完成
         # 混合链：套接字消失时先按原路径重建标准跳板段，不直接连接末端
         if meta0.get("jump_socket"):
             jump_connect(cp, get_host(cp, meta0["jump_socket"]), quiet=True)
@@ -776,7 +836,7 @@ def management_exec(cp, node_alias, command, timeout, log, janitor=None, depth=0
         return
     janitor = janitor or RemoteJanitor()
     plan = build_shell_plan(cp, node_alias)
-    sess = PtySession(plan, log)
+    sess = new_session(plan, log, cp, node_alias)
     ns = "m_" + rand_token()
     sub_holder = "mgmt-" + rand_token()
     attach_proxy_support(sess, cp, plan, janitor, sub_holder, ns, log, set())
@@ -884,7 +944,7 @@ def _load_config_lenient():
         if not os.path.isfile(CONFIG_PATH):
             return None
         cp = configparser.ConfigParser(interpolation=None)  # 禁用变量替换
-        cp.read(CONFIG_PATH)
+        cp.read(CONFIG_PATH, encoding=CONFIG_ENCODING)
         return cp
     except Exception:
         return None
@@ -966,36 +1026,52 @@ def do_exec(sess, req, log):
             return {"status": "error", "error": f"会话重建失败: {exc2}"}
 
 
+def lock_exclusive(fileobj):
+    """排他锁由内核在进程退出时释放，不依赖可能被复用的 pid。"""
+    if IS_WINDOWS:
+        return _win.lock_exclusive(fileobj)
+    import fcntl
+
+    try:
+        fcntl.flock(fileobj, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
 def daemon_main(alias, session):
     valid_alias(alias)
     valid_session(session)
     os.umask(0o077)
-    # 文件锁由内核在进程退出时释放，不依赖可能被复用的 pid。
-    with open(shell_lock_path(alias, session), "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with open(shell_lock_path(alias, session), "a+b" if IS_WINDOWS else "a") as lock:
+        if not lock_exclusive(lock):
             return
         _daemon_main(alias, session)
 
 
 def _daemon_main(alias, session):
-    logf = open(shell_log_path(alias, session), "a", buffering=1)
+    logf = open(shell_log_path(alias, session), "a", buffering=1, encoding=LOG_ENCODING)
     # 日志可能包含远程输出和密码提示,只允许属主读写
     os.chmod(shell_log_path(alias, session), 0o600)
+    if IS_WINDOWS:
+        # Windows:启动器把标准输出重定向到日志，继承句柄活到进程退出，
+        # 期间日志文件无法删除。改用本函数的句柄，退出时先于端点关闭。
+        try:
+            sys.stdout.close()
+            sys.stderr.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+        sys.stdout = sys.stderr = logf
 
     def log(msg):
         print(time.strftime("[%H:%M:%S]"), msg, file=logf)
 
     err_path = shell_err_path(alias, session)
-    try:
-        os.unlink(err_path)
-    except FileNotFoundError:
-        pass
+    unlink_quiet(err_path)
     sock = shell_sock(alias, session)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     ctl_path = shell_control_path(alias, session)
-    ctl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    secret = _win.new_secret() if IS_WINDOWS else None  # Windows 端点文件里的令牌
+    srv = ctl = None
     sess = None
     janitor = RemoteJanitor()
     cred_ns = shell_cred_ns(alias, session)
@@ -1016,21 +1092,11 @@ def _daemon_main(alias, session):
         cp = load_config()
         drop_proxy_cred_file(cred_ns)  # 旧实例已退出（本进程持有锁），回收残留凭据
         plan = build_shell_plan(cp, alias)
-        sess = PtySession(plan, log)
+        sess = new_session(plan, log, cp, alias)
         attach_proxy_support(sess, cp, plan, janitor, "session", cred_ns, log, hinted)
         sess.start()
-        try:
-            os.unlink(sock)
-        except FileNotFoundError:
-            pass
-        srv.bind(sock)
-        os.chmod(sock, 0o600)  # socket 可以远程执行命令,只允许属主连接
-        try:
-            os.unlink(ctl_path)
-        except FileNotFoundError:
-            pass
-        ctl.bind(ctl_path)
-        os.chmod(ctl_path, 0o600)
+        srv = make_listener(sock, secret)
+        ctl = make_listener(ctl_path, secret)
         ctl.listen(4)
         # 登录并绑定成功后才写 pid 文件,启动失败的路径不会留下残留
         with open(shell_pid_path(alias, session), "w") as f:
@@ -1040,23 +1106,18 @@ def _daemon_main(alias, session):
         # 登录失败(含配置错误调用 `die` 导致的 SystemExit)时把原因写入
         # `.err` 文件,命令行工具读取后显示失败原因
         detail = "启动中断(详见日志)" if isinstance(exc, SystemExit) else str(exc)
-        with open(err_path, "w") as f:
+        with open(err_path, "w", encoding=LOG_ENCODING) as f:
             f.write(detail)
         os.chmod(err_path, 0o600)
         log(f"建立会话失败: {detail}")
-        srv.close()
-        ctl.close()
+        for listener in (srv, ctl):
+            if listener is not None:
+                listener.close()
         if sess is not None:
             sess.close()
         cleanup_session_resources()
-        try:
-            os.unlink(sock)
-        except FileNotFoundError:
-            pass
-        try:
-            os.unlink(ctl_path)
-        except FileNotFoundError:
-            pass
+        unlink_quiet(sock)
+        unlink_quiet(ctl_path)
         sys.exit(1)
     srv.listen(4)
     log(f"守护进程就绪,socket {sock}")
@@ -1066,7 +1127,9 @@ def _daemon_main(alias, session):
 
     def handle_control():
         # 命令运行期间也处理停止请求，由守护进程自己退出。
-        conn, _ = ctl.accept()
+        conn = accept_client(ctl, secret)
+        if conn is None:
+            return  # 连接建立即断开（仅 Windows），不影响监听
         stop = False
         with conn:
             conn.settimeout(1)
@@ -1079,6 +1142,8 @@ def _daemon_main(alias, session):
                     data += chunk
                 req = json.loads(data.decode())
                 cmd = req.get("cmd") if isinstance(req, dict) else None
+                if IS_WINDOWS and not _win.token_ok(req, secret):
+                    cmd = None  # 回环端口可能被其他进程连上，令牌不对一律拒绝
                 stop = cmd == "stop"
                 reply = (
                     {"status": "ok", "alias": alias, "session": session}
@@ -1107,7 +1172,9 @@ def _daemon_main(alias, session):
                 handle_control()
             if srv not in r:
                 continue
-            conn, _ = srv.accept()
+            conn = accept_client(srv, secret)
+            if conn is None:
+                continue  # 连接建立即断开（仅 Windows），不影响监听
             last_active = time.time()
             try:
                 conn.settimeout(60)  # 只约束请求行的读取,不限制 `exec` 执行时长
@@ -1124,6 +1191,8 @@ def _daemon_main(alias, session):
                         raise ValueError("请求不是 JSON 对象")
                 except (ValueError, UnicodeDecodeError):
                     req = None
+                if req is not None and IS_WINDOWS and not _win.token_ok(req, secret):
+                    req = None  # 令牌不对的请求按非法请求处理
                 if req is None:
                     reply = {"status": "error", "error": "请求不是合法的 JSON 对象"}
                 elif req.get("cmd") == "stop":
@@ -1153,24 +1222,41 @@ def _daemon_main(alias, session):
     finally:
         srv.close()
         ctl.close()
-        try:
-            os.unlink(ctl_path)
-        except FileNotFoundError:
-            pass
-        try:
-            os.unlink(sock)
-        except FileNotFoundError:
-            pass
-        try:
-            os.unlink(shell_pid_path(alias, session))
-        except FileNotFoundError:
-            pass
+        unlink_quiet(shell_pid_path(alias, session))
         sess.close()
         cleanup_session_resources()
         log("守护进程退出")
+        logf.close()
+        # 端点最后移除：Windows 上客户端等它们消失时，日志句柄已全部释放
+        for path in (ctl_path, sock):
+            unlink_quiet(path)
 
 
 # ---------- 命令行工具与后台进程通信 ----------
+
+
+def make_listener(path, secret=None):
+    """创建监听套接字。POSIX：当前用户独占的 Unix 域套接字；
+    Windows：回环 TCP，端口与令牌写入端点文件。"""
+    unlink_quiet(path)
+    if IS_WINDOWS:
+        return _win.listen(path, secret)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    os.chmod(path, 0o600)  # socket 可以远程执行命令,只允许属主连接
+    return srv
+
+
+def accept_client(srv, secret=None):
+    """接受一个连接；Windows 上先发送问候，客户端核对后才发送令牌和请求。
+
+    Windows 上回环端口可能被本机其他进程连上：建立即断开或问候发送失败
+    时返回 None，调用方跳过；监听器本身的错误仍向上抛出。
+    """
+    if IS_WINDOWS:
+        return _win.accept(srv, secret)
+    conn, _ = srv.accept()
+    return conn
 
 
 def rpc(alias, session, req, timeout=30):
@@ -1180,6 +1266,8 @@ def rpc(alias, session, req, timeout=30):
         if req.get("cmd") in ("ping", "stop")
         else shell_sock(alias, session)
     )
+    if IS_WINDOWS:
+        return _win.rpc(path, req, timeout)
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -1226,22 +1314,15 @@ def shell_pid_path(alias, session):
 
 def daemon_pid_alive(alias, session):
     """通过文件锁判断会话是否存活；pid 文件仅供诊断。"""
-    with open(shell_lock_path(alias, session), "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
+    with open(shell_lock_path(alias, session), "a+b" if IS_WINDOWS else "a") as lock:
+        return not lock_exclusive(lock)
 
 
 def kill_stale_daemon(alias, session):
     """仅清理已退出进程的信息，不依据残留 pid 终止进程。"""
     if daemon_pid_alive(alias, session):
         die(f"会话 {alias}/{session} 仍持有锁，但控制接口无响应；未清理活动会话")
-    try:
-        os.unlink(shell_pid_path(alias, session))
-    except FileNotFoundError:
-        pass
+    unlink_quiet(shell_pid_path(alias, session))
 
 
 def ping_session(alias, session, timeout=5):
@@ -1295,19 +1376,21 @@ def ensure_daemon(alias, session):
         return
     fresh = True  # 本次调用真正建立了连接；复用已有会话时不重复提示
     err = shell_err_path(alias, session)
-    try:
-        os.unlink(err)
-    except FileNotFoundError:
-        pass
+    unlink_quiet(err)
     if not daemon_pid_alive(alias, session):
         logf = open(shell_log_path(alias, session), "ab")
+        popen_kwargs = {"start_new_session": True}
+        if IS_WINDOWS:
+            # 无控制台的后台进程；Windows 守护进程不派生任何子进程
+            popen_kwargs = {"creationflags": _win.DAEMON_FLAGS}
         subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), "_daemon", alias, session],
             stdin=subprocess.DEVNULL,
             stdout=logf,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            close_fds=True,
             env=ssh_env(),
+            **popen_kwargs,
         )
         logf.close()  # 子进程已继承副本,父进程关闭避免文件描述符泄漏
     # 后台进程可能正在登录或执行长命令，定期检查是否可以接受请求；
@@ -1316,7 +1399,7 @@ def ensure_daemon(alias, session):
     deadline = time.time() + boot_timeout
     while time.time() < deadline:
         if os.path.isfile(err):
-            with open(err) as f:
+            with open(err, encoding=LOG_ENCODING, errors="replace") as f:
                 die(
                     f"建立会话失败: {f.read().strip()}(日志 {shell_log_path(alias, session)})"
                 )
@@ -1480,6 +1563,8 @@ def jump_data_opts(cp, h):
 
 
 def jump_check(cp, h):
+    if IS_WINDOWS:
+        return _win.jump_ping(_facade(), cp, h)
     return (
         subprocess.run(
             [
@@ -1501,6 +1586,10 @@ def jump_check(cp, h):
 
 
 def jump_connect(cp, h, quiet=False):
+    if IS_WINDOWS:
+        # 连接由连接守护进程内的 Paramiko 建立并复用，没有 ControlMaster 套接字
+        _win.ensure_jump(_facade(), cp, h, quiet=quiet)
+        return
     cpath = jump_sock_file(cp, h)
     via_cpath = None
     if h.via:
@@ -1591,6 +1680,8 @@ def jump_connect(cp, h, quiet=False):
 
 
 def jump_exec(cp, h, command):
+    if IS_WINDOWS:
+        return _win.jump_exec(_facade(), cp, h, command)
     jump_connect(cp, h, quiet=True)
     # `-n` 加 DEVNULL:隔离标准输入,避免远程命令吃掉调用方的输入
     return subprocess.run(
@@ -1622,6 +1713,8 @@ def scp_legacy_option(output):
 
 
 def jump_scp(cp, h, direction, src, dst, capture=False):
+    if IS_WINDOWS:
+        return _win.jump_scp(_facade(), cp, h, direction, src, dst, capture)
     global _LOCAL_SCP_LEGACY
     jump_connect(cp, h, quiet=True)
     if _LOCAL_SCP_LEGACY is None:
@@ -1655,6 +1748,8 @@ def jump_scp(cp, h, direction, src, dst, capture=False):
 
 
 def jump_exit(cp, h):
+    if IS_WINDOWS:
+        return _win.jump_exit(_facade(), cp, h)
     cpath = jump_sock_file(cp, h)
     if not os.path.exists(cpath):
         # ControlPersist 空闲退出后套接字会消失；凭据目录仍要回收
@@ -2082,13 +2177,13 @@ def load_config_for_edit():
     """供增删主机用:配置文件不存在时创建空配置"""
     cp = configparser.ConfigParser(interpolation=None)
     if os.path.isfile(CONFIG_PATH):
-        cp.read(CONFIG_PATH)
+        cp.read(CONFIG_PATH, encoding=CONFIG_ENCODING)
     return cp
 
 
 def save_config(cp):
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w") as f:
+    with open(CONFIG_PATH, "w", encoding=CONFIG_ENCODING, newline="\n") as f:
         cp.write(f)
     os.chmod(CONFIG_PATH, 0o600)  # 里面有明文密码,只允许属主读写
 
@@ -2199,14 +2294,22 @@ def cmd_exit(cp, alias, session):
         sess = sk[len(shell_prefix(alias)) : -len(".sock")]
         r = rpc(alias, sess, {"cmd": "stop"}, timeout=5)
         if r and r.get("status") == "ok":
+            if IS_WINDOWS:
+                # 等守护进程移除端点并释放文件句柄（锁最后关闭）：
+                # 紧随其后的清理（如临时目录）不会因句柄未释放而失败
+                ctl = shell_control_path(alias, sess)
+                deadline = time.time() + 15
+                while (
+                    os.path.exists(sk)
+                    or os.path.exists(ctl)
+                    or daemon_pid_alive(alias, sess)
+                ) and time.time() < deadline:
+                    time.sleep(0.1)
             print(f"已断开: {alias}(会话 {sess})")
         else:
             # 只清理已经退出的会话；活动会话由控制接口停止。
             kill_stale_daemon(alias, sess)
-            try:
-                os.unlink(sk)
-            except FileNotFoundError:
-                pass
+            unlink_quiet(sk)
             print(f"已清理退出进程的残留会话: {alias}(会话 {sess})")
 
 
@@ -2350,6 +2453,9 @@ def transfer_file(cp, h, direction, src, dst, session, timeout, transport="scp")
     def execute(command, limit):
         if mode == "shell":
             return shell_exec(h.alias, session, command, limit)
+        if IS_WINDOWS:
+            # 连接守护进程内新建 channel 执行，输出合并 stdout 与 stderr
+            return _win.jump_capture(_facade(), cp, h, command, limit)
         result = subprocess.run(
             ssh_args(command),
             stdin=subprocess.DEVNULL,
@@ -2372,6 +2478,14 @@ def transfer_file(cp, h, direction, src, dst, session, timeout, transport="scp")
         else:
             command = f"test -f {quoted} && test ! -L {quoted} && cat < {quoted}"
             stdin, stdout = subprocess.DEVNULL, file
+        if IS_WINDOWS:
+            result = _win.jump_stream(_facade(), cp, h, action, command, file, limit)
+            if result.get("status") != "ok":
+                detail = str(result.get("error", "")).strip()[-300:]
+                raise module.TransferError(
+                    f"SSH 文件流传输失败（退出码 {result.get('exit')}）: {detail}"
+                )
+            return
         result = subprocess.run(
             ssh_args(command),
             stdin=stdin,
@@ -2430,6 +2544,15 @@ def run_hybrid(cp, host, args):
 
 
 def main():
+    if IS_WINDOWS:
+        if _win is None:
+            die(
+                "Windows 原生模式需要 Python {}.{} 或更新版本,当前 {}.{};"
+                "请安装新版 Python(https://www.python.org/downloads/windows/)".format(
+                    *WIN_PYTHON, sys.version_info[0], sys.version_info[1]
+                )
+            )
+        _win.reconfigure_stdio()
     # `_proxy` 在普通参数解析和加载主机配置之前分发到共用代理模块
     if len(sys.argv) >= 2 and sys.argv[1] == "_proxy":
         spec = importlib.util.spec_from_file_location(
@@ -2442,6 +2565,9 @@ def main():
     if len(sys.argv) >= 4 and sys.argv[1] == "_daemon":
         daemon_main(sys.argv[2], sys.argv[3])
         return
+    if IS_WINDOWS and len(sys.argv) >= 3 and sys.argv[1] == "_jdaemon":
+        # Windows 的 jump 模式连接守护进程：持有 Transport，按请求打开 channel
+        sys.exit(_win.jump_daemon_main(_facade(), sys.argv[2]))
     if len(sys.argv) >= 2 and sys.argv[1] == "exec":
         run_exec_cli(sys.argv[2:])
         return
@@ -2488,8 +2614,9 @@ def main():
     p.add_argument(
         "--transport",
         choices=["auto", "scp", "stream", "base64", "octal", "hybrid"],
-        default="scp",
-        help="默认 scp：保留原有方式；auto 在 jump 使用 SSH 文件流，在 shell 自动选择编码",
+        default="auto" if IS_WINDOWS else "scp",
+        help="默认 scp：保留原有方式；auto 在 jump 使用 SSH 文件流，在 shell 自动选择编码"
+        + ("（Windows 默认 auto：没有 sshpass，scp 由 SSH 文件流代替）" if IS_WINDOWS else ""),
     )
     p.add_argument(
         "--leg",
@@ -2510,8 +2637,9 @@ def main():
     p.add_argument(
         "--transport",
         choices=["auto", "scp", "stream", "base64", "octal", "hybrid"],
-        default="scp",
-        help="默认 scp：保留原有方式；auto 在 jump 使用 SSH 文件流，在 shell 自动选择编码",
+        default="auto" if IS_WINDOWS else "scp",
+        help="默认 scp：保留原有方式；auto 在 jump 使用 SSH 文件流，在 shell 自动选择编码"
+        + ("（Windows 默认 auto：没有 sshpass，scp 由 SSH 文件流代替）" if IS_WINDOWS else ""),
     )
     p.add_argument(
         "--leg",

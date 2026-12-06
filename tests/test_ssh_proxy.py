@@ -14,6 +14,9 @@ import threading
 import time
 import unittest
 
+if os.name == "nt":
+    raise unittest.SkipTest("依赖 POSIX 的 pty/ssh/scp/sshpass 模拟程序；Windows 原生后端由 test_windows.py 覆盖")
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "ssh_proxy_under_test", ROOT / "ssh_proxy.py"

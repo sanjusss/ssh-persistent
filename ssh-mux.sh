@@ -1,8 +1,8 @@
 #!/bin/sh
 # ssh-mux 启动器。整个脚本保持 POSIX 兼容,可被 dash 等严格 POSIX shell 执行。
 # Linux/macOS:检查 Python 版本后直接运行本目录的 ssh-mux.py。
-# Windows(Git Bash/MSYS/Cygwin):直接通过 wsl.exe 在 WSL 中运行,包括
-# WSL 与依赖检查;push/pull 的本地路径参数转换为 WSL 路径,远程路径原样保留。
+# Windows(Git Bash/MSYS/Cygwin):用本机 Python 3.10+ 原生运行 ssh-mux.py(不依赖
+# WSL);push/pull 的本地路径参数转换为 Windows 路径,远程路径原样保留。
 # PowerShell/cmd 用户可直接运行 ssh-mux.bat,功能相同。
 
 # 经符号链接调用时逐级解析,找到脚本的真实所在目录
@@ -26,43 +26,32 @@ case "$(uname -s)" in
 MINGW*|MSYS*|CYGWIN*)
     die() { echo "ssh-mux: $*" >&2; exit 1; }
 
-    # 安装 WSL 或补装依赖属于系统级变更,提示时提醒需征得用户同意,步骤见 references/windows.md
-    command -v wsl.exe >/dev/null 2>&1 \
-        || die "未找到 wsl.exe,需要先安装 WSL(步骤见 references/windows.md;安装前需征得用户同意)"
-    wsl.exe -e true >/dev/null 2>&1 \
-        || die "WSL 中没有已安装的 Linux 发行版,需要先安装(步骤见 references/windows.md;安装前需征得用户同意)"
-    if ! miss=$(wsl.exe -e bash -c \
-        'for c in python3 ssh; do command -v $c >/dev/null || exit 1; done
-         command -v sshpass >/dev/null || echo SSHMUX-NO-SSHPASS' 2>/dev/null); then
-        die "WSL 内缺少 python3/ssh(或发行版没有 bash),请用 Ubuntu,或执行:wsl -u root -- apt-get install -y python3 openssh-client"
+    # 原生 Windows:先用 PATH 上的 python(激活的 venv 优先),否则用 py 启动器;
+    # 两者都须为 3.10 或更新版本的 Windows 原生 Python(未安装时的商店别名桩、
+    # MSYS 自带的 POSIX 版 Python 都通不过检查)。
+    py_ok() { "$@" -c 'import os, sys; sys.exit(0 if os.name == "nt" and sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; }
+    PY=
+    if command -v python >/dev/null 2>&1 && py_ok python; then
+        PY=python
+    elif command -v py >/dev/null 2>&1 \
+        && cand=$(py -3 -c 'import sys; print(sys.executable.replace(chr(92), "/"))' 2>/dev/null) \
+        && [ -n "$cand" ] && py_ok "$cand"; then
+        PY=$cand
     fi
-    # bash 启动文件可能向 stdout 打印内容,标记带独特前缀并用通配判断,避免误判
-    case $miss in
-    *SSHMUX-NO-SSHPASS*)
-        echo "ssh-mux: 提示:WSL 内未安装 sshpass,密码登录会失败,仅密钥登录可忽略" \
-            "(安装:wsl -u root -- apt-get install -y sshpass)"
-        ;;
-    esac
-    wsl.exe -e python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' 2>/dev/null \
-        || die "WSL 内 Python 版本低于 3.7,请升级后再使用"
+    [ -n "$PY" ] || die "需要 Windows 原生 Python 3.10 或更新版本(https://www.python.org/downloads/windows/),安装后再执行: python -m pip install paramiko"
 
-    # 先按当前 Windows 目录解析相对路径,再让 WSL 按实际挂载位置转换。
-    to_wsl() {
+    # 相对路径按当前 Windows 目录解析成绝对路径(正斜杠形式);其余参数原样传递。
+    to_win() {
         case $1 in
         \\\\*|//*) die "不支持网络路径($1),请先把文件放到本地磁盘再传输" ;;
         esac
-        _win=$(cygpath -aw -- "$1") || die "无法解析本地路径($1)"
+        _win=$(cygpath -am -- "$1") || die "无法解析本地路径($1)"
         case $_win in
         \\\\*|//*) die "不支持网络路径($_win),请先把文件放到本地磁盘再传输" ;;
         esac
-        # 用正斜杠避免 Windows 命令行把末尾反斜杠和闭合引号合并。
-        _win=$(printf '%s' "$_win" | tr '\\' '/')
-        _mapped=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
-            wsl.exe -e wslpath -a "$_win") || die "无法转换为 WSL 路径($1)"
-        [ -n "$_mapped" ] || die "无法转换为 WSL 路径($1)"
-        printf '%s' "$_mapped"
+        printf '%s' "$_win"
     }
-    WSLPY=$(to_wsl "$DIR/ssh-mux.py") || exit 1
+    SCRIPT=$(to_win "$DIR/ssh-mux.py") || exit 1
 
     if [ "$1" = "exec" ]; then
         # 只转换命令开始前的 --file/-f；远程命令中的同名参数原样传递。
@@ -82,7 +71,7 @@ MINGW*|MSYS*|CYGWIN*)
                     val=$1; shift; seen=$((seen + 1))
                     case "$arg" in
                     --file|-f)
-                        if [ "$val" != "-" ]; then val=$(to_wsl "$val") || exit 1; fi
+                        if [ "$val" != "-" ]; then val=$(to_win "$val") || exit 1; fi
                         ;;
                     esac
                     set -- "$@" "$arg" "$val"
@@ -90,7 +79,7 @@ MINGW*|MSYS*|CYGWIN*)
                     ;;
                 --file=*)
                     val=${arg#--file=}
-                    if [ "$val" != "-" ]; then val=$(to_wsl "$val") || exit 1; fi
+                    if [ "$val" != "-" ]; then val=$(to_win "$val") || exit 1; fi
                     arg=--file=$val
                     ;;
                 --session=*|--timeout=*) ;;
@@ -143,14 +132,14 @@ MINGW*|MSYS*|CYGWIN*)
             fi
             pathpos=$((pathpos + 1))
             if [ "$pathpos" -eq "$loc" ]; then
-                arg=$(to_wsl "$arg") || exit 1
+                arg=$(to_win "$arg") || exit 1
             fi
             set -- "$@" "$arg"
         done
     fi
-    # 禁用 MSYS 对 "/" 开头参数的自动改写(远程路径和 /mnt/... 必须原样传递)
+    # 禁用 MSYS 对 "/" 开头参数的自动改写(远程路径必须原样传递)
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
-        exec wsl.exe -e python3 "$WSLPY" "$@"
+        exec "$PY" "$SCRIPT" "$@"
     ;;
 *)
     if command -v python3 >/dev/null 2>&1; then

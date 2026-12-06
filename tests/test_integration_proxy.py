@@ -19,6 +19,9 @@ import threading
 import time
 import unittest
 
+if os.name == "nt":
+    raise unittest.SkipTest("依赖 POSIX 的 pty/ssh/scp/sshpass 模拟程序；Windows 原生后端由 test_windows.py 覆盖")
+
 ROOT = Path(__file__).resolve().parents[1]
 SSHD = shutil.which("sshd") or "/usr/sbin/sshd"
 REQUIRED = ["ssh", "scp", "ssh-agent", "ssh-add", "ssh-keygen"]
