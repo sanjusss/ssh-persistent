@@ -25,7 +25,7 @@ cd ssh-persistent
 ./ssh-mux.sh exit db
 ```
 
-配置默认保存在 `~/.config/ssh-mux/hosts.conf`，其中的密码以明文保存。请勿把真实配置提交到公开仓库。
+配置默认保存在 `~/.config/ssh-mux/hosts.conf`，其中的密码以明文保存。修改主机用 `./ssh-mux.sh host edit db --port 2222`，只改传入的字段。请勿把真实配置提交到公开仓库。
 
 复杂命令可先保存为本地 `UTF-8` 文件，再运行 `./ssh-mux.sh exec db --file ./check.sh`，减少调用时的引号和转义。示例见 [从本地文件执行复杂命令](SKILL.md#从本地文件执行复杂命令)。
 
@@ -42,7 +42,7 @@ cd ssh-persistent
 | 要做的事 | 查看位置 |
 | --- | --- |
 | 在 `Windows` 上运行、安装依赖或转换本地路径 | [Windows 运行说明](references/windows.md) |
-| 配置直连、跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
+| 新增、修改主机，配置直连、跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 执行命令、设置超时、使用独立会话 | [执行命令](SKILL.md#执行命令) |
 | 上传、下载文件，配置暂存主机 | [文件传输](references/transfers.md) |
 | 了解命令限制和断线重试 | [使用限制与断线处理](SKILL.md#使用限制与断线处理) |

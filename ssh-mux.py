@@ -2193,6 +2193,169 @@ def cmd_list(cp):
         print(f"{alias}  {h.addr()}{via}{describe_proxy(cp, h)}")
 
 
+# ---------- 设置页状态输出 ----------
+
+
+def _environment_info():
+    """本机依赖检查：只在需要时导入 Paramiko，缺依赖不影响整个输出。"""
+    need = WIN_PYTHON if IS_WINDOWS else (3, 7)
+    info = {
+        "platform": "windows" if IS_WINDOWS else "posix",
+        "python": {
+            "executable": sys.executable,
+            "version": "%d.%d.%d" % sys.version_info[:3],
+            "ok": sys.version_info >= need,
+            "required": "%d.%d" % need,
+        },
+        "paramiko": {"ok": False, "required": IS_WINDOWS},
+        "ssh": bool(shutil.which("ssh")),
+        "sshpass": bool(shutil.which("sshpass")),
+        "scp": bool(shutil.which("scp")),
+    }
+    try:
+        import paramiko
+
+        info["paramiko"] = {
+            "ok": True,
+            "required": IS_WINDOWS,
+            "version": getattr(paramiko, "__version__", ""),
+        }
+    except BaseException as exc:  # 缺依赖时报告原因，不让状态输出失败
+        info["paramiko"]["error"] = str(exc)
+    try:
+        info["pip"] = {"ok": importlib.util.find_spec("pip") is not None}
+    except BaseException:
+        info["pip"] = {"ok": False}
+    # 虚拟环境里 pip 不接受 `--user`；设置页据此提示，Host 侧安装时也会自行检测
+    info["venv"] = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    return info
+
+
+def _config_info():
+    info = {
+        "path": CONFIG_PATH,
+        "exists": os.path.isfile(CONFIG_PATH),
+        "modifiedAt": None,
+        "mode": None,
+        "error": None,
+    }
+    if info["exists"]:
+        try:
+            st = os.stat(CONFIG_PATH)
+            info["modifiedAt"] = int(st.st_mtime)
+            info["mode"] = "%03o" % (stat.S_IMODE(st.st_mode),)
+        except OSError as exc:
+            info["error"] = str(exc)
+    return info
+
+
+def _proxy_state(h):
+    """代理字段按原样报告，隐藏用户名之外的密码。"""
+    if not h.has_proxy_fields():
+        return None
+    port = h.proxy_port
+    if port:
+        try:
+            port = int(port)
+        except ValueError:
+            pass
+    return {
+        "kind": h.proxy or None,
+        "host": h.proxy_host or None,
+        "port": port or None,
+        "user": h.proxy_user or None,
+        "hasPassword": bool(h.proxy_password),
+    }
+
+
+def _sessions_state(cp, h):
+    """探测一台主机的连接状态；探测失败不抛出，只标记 unknown。"""
+    if h.routing == "username":
+        return [{"name": None, "state": "bastion"}]
+    if host_mode(h) == "jump":
+        try:
+            connected = jump_check(cp, h)
+        except BaseException:
+            return [{"name": None, "state": "unknown"}]
+        return [{"name": None, "state": "connected" if connected else "disconnected"}]
+    sessions = []
+    try:
+        socks = sorted(glob.glob(shell_sock(h.alias, "*")))
+    except BaseException:
+        socks = []
+    for sock in socks:
+        session = sock[len(shell_prefix(h.alias)) : -len(".sock")]
+        try:
+            alive = ping_session(h.alias, session, timeout=2)
+        except BaseException:
+            alive = False
+        sessions.append(
+            {"name": session, "state": "connected" if alive else "unresponsive"}
+        )
+    return sessions
+
+
+def _host_state(cp, alias, sec, probe):
+    item = {
+        "alias": alias,
+        "kind": "local" if alias == "local" else "host",
+        "mode": "local" if alias == "local" else None,
+        "host": sec.get("host", "").strip() or None,
+        "port": None,
+        "user": sec.get("user", "").strip() or None,
+        "via": sec.get("via", "").strip() or None,
+        "viaMode": sec.get("via_mode", "").strip() or None,
+        "routing": sec.get("routing", "").strip() or None,
+        "staging": sec.get("staging", "").strip() or None,
+        "proxy": None,
+        "hasPassword": bool(sec.get("password", "")),
+        "sessions": [],
+        "error": None,
+    }
+    try:
+        h = Host(alias, sec)
+    except SystemExit:  # port 等字段非法时 Host 会调用 die()
+        item["error"] = "配置字段无效"
+        return item
+    if alias != "local":
+        item["mode"] = host_mode(h)
+        item["port"] = h.port
+        item["user"] = h.user
+    item["proxy"] = _proxy_state(h)
+    if probe and alias != "local":
+        item["sessions"] = _sessions_state(cp, h)
+    return item
+
+
+def cmd_state_json():
+    """输出设置页使用的 JSON：配置信息、主机列表与依赖检查。
+
+    密码和代理密码只报告是否已配置，不输出内容。
+    """
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    info = _config_info()
+    result = {"config": info, "hosts": [], "environment": _environment_info()}
+    cp = None
+    if info["exists"]:
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(CONFIG_PATH, encoding=CONFIG_ENCODING)
+        except Exception as exc:
+            info["error"] = str(exc)
+            cp = None
+    else:
+        info["error"] = "配置文件不存在"
+    if cp is not None:
+        probe = bool(result["environment"]["python"]["ok"])
+        for alias in cp.sections():
+            result["hosts"].append(_host_state(cp, alias, cp[alias], probe))
+    json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+
+
 def load_config_for_edit():
     """供增删主机用:配置文件不存在时创建空配置"""
     cp = configparser.ConfigParser(interpolation=None)
@@ -2208,49 +2371,68 @@ def save_config(cp):
     os.chmod(CONFIG_PATH, 0o600)  # 里面有明文密码,只允许属主读写
 
 
+def _check_staging(cp, alias, staging):
+    """`staging` 只用于 `[local]` 段，且必须指向已存在的段。"""
+    if not staging:
+        return
+    if alias != "local":
+        die("`--staging` 只能用于 `local` 段")
+    if not cp.has_section(staging):
+        die(f"`staging` 指向的 [{staging}] 不存在")
+
+
+def _check_via(cp, alias, via, via_mode):
+    if via:
+        if via == alias:
+            die(f"[{alias}] 的 `via` 不能指向自己")
+        if not cp.has_section(via):
+            known = ", ".join(cp.sections()) or "(空)"
+            die(f"`via` 指向的 [{via}] 不存在,现有: {known}")
+    elif via_mode:
+        die("`via_mode` 需要配合 `via` 使用(单独给出会被忽略)")
+
+
+def _check_proxy(proxy, proxy_host, proxy_port, proxy_user, proxy_password):
+    """校验一组代理字段；`host add` 与 `host edit` 共用这套规则。"""
+    fields = [proxy, proxy_host, proxy_port, proxy_user, proxy_password]
+    if not any(value is not None and value != "" for value in fields):
+        return
+    if not proxy:
+        die(
+            "`proxy_host`/`proxy_port`/`proxy_user`/`proxy_password` 需要配合 `proxy` 使用"
+        )
+    if proxy == "direct":
+        if any(value is not None and value != "" for value in fields[1:]):
+            die("`proxy direct` 与其余代理字段互斥（direct 表示忽略它们）")
+        return
+    try:
+        make_proxy(
+            proxy,
+            proxy_host,
+            proxy_port if proxy_port not in (None, "") else None,
+            proxy_user or None,
+            proxy_password or None,
+        )
+    except ValueError as exc:
+        die(f"代理配置无效: {exc}")
+
+
 def cmd_host_add(args):
     alias = valid_alias(args.alias)
     cp = load_config_for_edit()
     if cp.has_section(alias):
         die(f"[{alias}] 已存在,先 `host remove {alias}` 再添加")
-    if args.staging:
-        if alias != "local":
-            die("`--staging` 只能用于 `local` 段")
-        if not cp.has_section(args.staging):
-            die(f"`staging` 指向的 [{args.staging}] 不存在")
+    _check_staging(cp, alias, args.staging)
     if not args.host and not args.staging:
         die("`--host` 必填(仅 `local` 段配了 `--staging` 时可省)")
-    if args.via and not cp.has_section(args.via):
-        known = ", ".join(cp.sections()) or "(空)"
-        die(f"`via` 指向的 [{args.via}] 不存在,现有: {known}")
-    if args.via_mode and not args.via:
-        die("`--via-mode` 需要配合 `--via` 使用(单独给出会被忽略)")
-    proxy_fields = [
+    _check_via(cp, alias, args.via, args.via_mode)
+    _check_proxy(
         args.proxy,
         args.proxy_host,
         args.proxy_port,
         args.proxy_user,
         args.proxy_password,
-    ]
-    if any(v is not None and v != "" for v in proxy_fields):
-        # 代理与 `via` 允许共存；校验失败时不改写配置文件
-        if not args.proxy:
-            die(
-                "`--proxy-host`/`--proxy-port`/`--proxy-user`/`--proxy-password` 需要配合 `--proxy` 使用"
-            )
-        if args.proxy != "direct":
-            try:
-                make_proxy(
-                    args.proxy,
-                    args.proxy_host,
-                    args.proxy_port,
-                    args.proxy_user or None,
-                    args.proxy_password,
-                )
-            except ValueError as exc:
-                die(f"代理配置无效: {exc}")
-        elif any(v is not None and v != "" for v in proxy_fields[1:]):
-            die("`--proxy direct` 与其余代理字段互斥（direct 表示忽略它们）")
+    )
     cp.add_section(alias)
     sec = cp[alias]
     if args.host:
@@ -2280,6 +2462,164 @@ def cmd_host_add(args):
         sec["proxy_password"] = args.proxy_password
     save_config(cp)
     print(f"已添加: [{alias}] {args.host}")
+
+
+def cmd_host_edit(args):
+    """只更新传入的字段；先校验合并后的配置，校验失败时不写文件。"""
+    alias = valid_alias(args.alias)
+    cp = load_config_for_edit()
+    if not cp.has_section(alias):
+        die(f"配置中没有 [{alias}]")
+    sec = cp[alias]
+
+    if args.via is not None and args.no_via:
+        die("`--via` 与 `--no-via` 不能同时使用")
+    if args.port is not None and args.no_port:
+        die("`--port` 与 `--no-port` 不能同时使用")
+    if args.user is not None and args.no_user:
+        die("`--user` 与 `--no-user` 不能同时使用")
+    if args.password is not None and args.clear_password:
+        die("`--password` 与 `--clear-password` 不能同时使用")
+    if args.staging is not None and args.no_staging:
+        die("`--staging` 与 `--no-staging` 不能同时使用")
+    if args.routing is not None and args.no_routing:
+        die("`--routing` 与 `--no-routing` 不能同时使用")
+    proxy_flags_given = any(
+        value is not None
+        for value in (
+            args.proxy,
+            args.proxy_host,
+            args.proxy_port,
+            args.proxy_user,
+            args.proxy_password,
+        )
+    )
+    if args.clear_proxy and proxy_flags_given:
+        die("`--clear-proxy` 与其余代理字段不能同时使用")
+
+    def current(key):
+        return sec.get(key, "").strip()
+
+    host = current("host") if args.host is None else args.host.strip()
+    if alias != "local" and not host:
+        die(f"[{alias}] 的 `host` 不能为空")
+
+    via_touched = args.via is not None or args.no_via or args.via_mode is not None
+    via = current("via")
+    via_mode = current("via_mode")
+    if args.no_via:
+        via, via_mode = "", ""
+    elif args.via is not None:
+        via = args.via.strip()
+        via_mode = (args.via_mode or via_mode or "jump") if via else ""
+    elif args.via_mode is not None:
+        via_mode = args.via_mode
+    if via_touched:
+        _check_via(cp, alias, via, via_mode if via else "")
+
+    staging_touched = args.staging is not None or args.no_staging
+    if args.no_staging:
+        staging = ""
+    elif args.staging is not None:
+        staging = args.staging.strip()
+    else:
+        staging = current("staging")
+    if staging_touched:
+        _check_staging(cp, alias, staging)
+
+    routing_touched = args.routing is not None or args.no_routing
+    if args.no_routing:
+        routing = ""
+    elif args.routing is not None:
+        routing = args.routing
+    else:
+        routing = current("routing")
+
+    proxy = current("proxy")
+    proxy_host = current("proxy_host")
+    proxy_port = current("proxy_port")
+    proxy_user = sec.get("proxy_user", "").strip()
+    proxy_password = sec.get("proxy_password", "")
+    proxy_touched = args.clear_proxy or any(
+        value is not None
+        for value in (
+            args.proxy,
+            args.proxy_host,
+            args.proxy_port,
+            args.proxy_user,
+            args.proxy_password,
+        )
+    )
+    if args.clear_proxy:
+        proxy = proxy_host = proxy_port = proxy_user = proxy_password = ""
+    else:
+        if args.proxy is not None:
+            proxy = args.proxy
+            if proxy == "direct":
+                # direct 表示忽略其余代理字段，编辑时一并清掉
+                proxy_host = proxy_port = proxy_user = proxy_password = ""
+        if args.proxy_host is not None:
+            proxy_host = args.proxy_host.strip()
+        if args.proxy_port is not None:
+            proxy_port = str(args.proxy_port)
+        if args.proxy_user is not None:
+            proxy_user = args.proxy_user.strip()
+        if args.proxy_password is not None:
+            proxy_password = args.proxy_password
+        if (
+            args.proxy is None
+            and not current("proxy")
+            and any(
+                value is not None
+                for value in (
+                    args.proxy_host,
+                    args.proxy_port,
+                    args.proxy_user,
+                    args.proxy_password,
+                )
+            )
+        ):
+            die(
+                "`proxy_host`/`proxy_port`/`proxy_user`/`proxy_password` 需要配合 `proxy` 使用"
+            )
+    if proxy_touched:
+        _check_proxy(proxy, proxy_host, proxy_port, proxy_user, proxy_password)
+
+    # 全部校验通过后再写文件，避免校验失败留下半改的配置
+    def put(key, value):
+        if value:
+            sec[key] = value
+        else:
+            sec.pop(key, None)
+
+    put("host", host)
+    if args.no_port:
+        sec.pop("port", None)  # 恢复默认端口 22
+    elif args.port is not None:
+        put("port", str(args.port))
+    if args.no_user:
+        sec.pop("user", None)  # 回退到本机当前用户
+    elif args.user is not None:
+        put("user", args.user.strip())
+    if args.clear_password:
+        sec.pop("password", None)
+    elif args.password is not None:
+        put("password", args.password)
+    if via_touched:
+        put("via", via)
+        put("via_mode", via_mode if via else "")
+    if staging_touched:
+        put("staging", staging)
+    if routing_touched:
+        put("routing", routing)
+    if proxy_touched:
+        put("proxy", proxy)
+        put("proxy_host", proxy_host)
+        put("proxy_port", proxy_port)
+        put("proxy_user", proxy_user)
+        put("proxy_password", proxy_password)
+    save_config(cp)
+    print(f"已更新: [{alias}]")
 
 
 def cmd_host_remove(alias):
@@ -2564,6 +2904,11 @@ def run_hybrid(cp, host, args):
 
 
 def main():
+    # `state` 供设置页读取：即使 Paramiko 缺失或 Python 版本偏低，
+    # 也要输出可解析的 JSON（环境检查会把问题报告出来），不能提前 die。
+    if len(sys.argv) >= 2 and sys.argv[1] == "state":
+        cmd_state_json()
+        return
     if IS_WINDOWS:
         if _win is None:
             die(
@@ -2673,62 +3018,114 @@ def main():
 
     sub.add_parser("status", allow_abbrev=False, help="查看所有主机的连接状态")
     sub.add_parser("list", allow_abbrev=False, help="列出配置中的所有主机")
+    sub.add_parser("state", allow_abbrev=False, help="输出 JSON 状态(设置页使用)")
 
-    hp = sub.add_parser("host", allow_abbrev=False, help="管理配置里的主机(增/删)")
+    def add_host_fields(p):
+        """`host add` 与 `host edit` 共用的连接字段。"""
+        p.add_argument(
+            "--host",
+            default=None,
+            help="主机地址(IP 或域名);`local` 段配了 `--staging` 时可省",
+        )
+        p.add_argument("--port", type=int, default=None, help="SSH 端口(默认 22)")
+        p.add_argument("--user", default=None, help="登录用户名(默认当前本机用户)")
+        p.add_argument("--via", default=None, help="跳板/堡垒机别名")
+        p.add_argument(
+            "--via-mode",
+            dest="via_mode",
+            choices=["jump", "shell"],
+            default=None,
+            help="配合 --via:jump=标准 SSH 跳板(默认),shell=堡垒机",
+        )
+        p.add_argument(
+            "--routing",
+            choices=["username"],
+            default=None,
+            help="username：通过 <user>/<目标IP>/any 格式的登录名选择目标主机",
+        )
+        p.add_argument(
+            "--proxy",
+            choices=["direct", "http", "socks5"],
+            default=None,
+            help="该主机入站段的代理：direct 直连（忽略其余代理字段），http/socks5 经代理连接",
+        )
+        p.add_argument(
+            "--proxy-host", dest="proxy_host", default=None, help="代理地址"
+        )
+        p.add_argument(
+            "--proxy-port",
+            dest="proxy_port",
+            type=int,
+            default=None,
+            help="代理端口(1-65535)",
+        )
+        p.add_argument(
+            "--proxy-user", dest="proxy_user", default=None, help="代理用户名"
+        )
+        p.add_argument(
+            "--proxy-password",
+            dest="proxy_password",
+            default=None,
+            help="代理密码,明文保存",
+        )
+        p.add_argument(
+            "--staging",
+            default=None,
+            help="仅用于 local：本机未运行 SSH 服务时，通过指定主机暂存文件",
+        )
+
+    hp = sub.add_parser(
+        "host", allow_abbrev=False, help="管理配置里的主机(增/改/删)"
+    )
     hsub = hp.add_subparsers(dest="host_cmd", required=True)
     p = hsub.add_parser(
         "add", allow_abbrev=False, help="添加主机配置，这一步不会连接服务器"
     )
     p.add_argument("alias", help="主机别名;`local` 是文件中转用的保留段")
-    p.add_argument(
-        "--host",
-        default=None,
-        help="主机地址(IP 或域名);`local` 段配了 `--staging` 时可省",
-    )
-    p.add_argument("--port", type=int, default=None, help="SSH 端口(默认 22)")
-    p.add_argument("--user", default=None, help="登录用户名(默认当前本机用户)")
+    add_host_fields(p)
     p.add_argument(
         "--password", default=None, help="登录密码,明文保存;不配置时使用密钥认证"
     )
-    p.add_argument("--via", default=None, help="跳板/堡垒机别名")
+    p = hsub.add_parser(
+        "edit",
+        allow_abbrev=False,
+        help="修改已有主机，只改传入的字段，其余保持不变",
+    )
+    p.add_argument("alias")
+    add_host_fields(p)
+    p.add_argument("--password", default=None, help="新密码；不传则保留原密码")
     p.add_argument(
-        "--via-mode",
-        dest="via_mode",
-        choices=["jump", "shell"],
-        default=None,
-        help="配合 --via:jump=标准 SSH 跳板(默认),shell=堡垒机",
+        "--clear-password",
+        dest="clear_password",
+        action="store_true",
+        help="清除密码，改用密钥认证",
     )
     p.add_argument(
-        "--routing",
-        choices=["username"],
-        default=None,
-        help="username：通过 <user>/<目标IP>/any 格式的登录名选择目标主机",
+        "--no-via", dest="no_via", action="store_true", help="移除跳板/堡垒机"
     )
     p.add_argument(
-        "--proxy",
-        choices=["direct", "http", "socks5"],
-        default=None,
-        help="该主机入站段的代理：direct 直连（忽略其余代理字段），http/socks5 经代理连接",
-    )
-    p.add_argument("--proxy-host", dest="proxy_host", default=None, help="代理地址")
-    p.add_argument(
-        "--proxy-port",
-        dest="proxy_port",
-        type=int,
-        default=None,
-        help="代理端口(1-65535)",
-    )
-    p.add_argument("--proxy-user", dest="proxy_user", default=None, help="代理用户名")
-    p.add_argument(
-        "--proxy-password",
-        dest="proxy_password",
-        default=None,
-        help="代理密码,明文保存",
+        "--no-staging", dest="no_staging", action="store_true", help="移除暂存主机"
     )
     p.add_argument(
-        "--staging",
-        default=None,
-        help="仅用于 local：本机未运行 SSH 服务时，通过指定主机暂存文件",
+        "--no-routing",
+        dest="no_routing",
+        action="store_true",
+        help="移除用户名路由",
+    )
+    p.add_argument(
+        "--clear-proxy",
+        dest="clear_proxy",
+        action="store_true",
+        help="清除该主机的全部代理字段",
+    )
+    p.add_argument(
+        "--no-port", dest="no_port", action="store_true", help="恢复默认端口 22"
+    )
+    p.add_argument(
+        "--no-user",
+        dest="no_user",
+        action="store_true",
+        help="清除用户名，使用本机当前用户",
     )
     p = hsub.add_parser(
         "remove", allow_abbrev=False, help="删除主机(不影响已建立的会话)"
@@ -2752,9 +3149,11 @@ def main():
         ap.error("--leg 和 --plan 需要 --transport hybrid")
 
     if args.cmd == "host":
-        # 增删主机只动配置文件;文件可能还不存在,不走 `load_config`
+        # 增删改主机只动配置文件;文件可能还不存在,不走 `load_config`
         if args.host_cmd == "add":
             cmd_host_add(args)
+        elif args.host_cmd == "edit":
+            cmd_host_edit(args)
         else:
             cmd_host_remove(args.alias)
         return

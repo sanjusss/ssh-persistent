@@ -31,12 +31,12 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 | 何时读取 | 文档 |
 | --- | --- |
 | 在 `Windows` 上运行、安装依赖或处理本地路径 | [Windows 运行说明](references/windows.md) |
-| 新增或删除主机、配置跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
+| 新增、修改或删除主机、配置跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 上传、下载文件或配置暂存主机 | [文件传输](references/transfers.md) |
 | 连接或代理失败、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |
 | 手动编辑配置、查询字段含义 | [hosts.conf.example](hosts.conf.example) |
 
-配置默认位于 `~/.config/ssh-mux/hosts.conf`。除非用户明确说明，否则不要指定其他配置文件，也不要把配置复制到临时目录。对话中提到服务器并给出具体连接方式时，用 `host add` 加入默认配置，后续任务直接复用。添加主机时，别名推荐使用完整 IP。密钥登录的添加步骤见[密钥登录](references/connections.md#密钥登录)。密码以明文保存，请勿把真实配置提交到公开仓库。
+配置默认位于 `~/.config/ssh-mux/hosts.conf`。除非用户明确说明，否则不要指定其他配置文件，也不要把配置复制到临时目录。对话中提到服务器并给出具体连接方式时，用 `host add` 加入默认配置，后续任务直接复用。添加主机时，别名推荐使用完整 IP。修改已有主机用 `host edit`，只传要改的字段，不必先删除再添加。密钥登录的添加步骤见[密钥登录](references/connections.md#密钥登录)。密码以明文保存，请勿把真实配置提交到公开仓库。
 
 ## 执行命令
 

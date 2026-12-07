@@ -1,10 +1,10 @@
 # 主机与连接配置
 
-新增或删除主机、配置跳板机和堡垒机时读取。连接模式选择见[技能入口](../SKILL.md#运行环境与连接方式)。
+新增、修改或删除主机、配置跳板机和堡垒机时读取。连接模式选择见[技能入口](../SKILL.md#运行环境与连接方式)。
 
 ## 添加主机
 
-配置文件默认位于 `~/.config/ssh-mux/hosts.conf`（`Windows` 为 `%USERPROFILE%\.config\ssh-mux\hosts.conf`，路径与依赖说明见 [Windows 说明](windows.md)），可通过环境变量 `SSH_MUX_CONFIG` 更改。优先使用 `host add` 和 `host remove` 管理主机，也可以手动编辑文件。
+配置文件默认位于 `~/.config/ssh-mux/hosts.conf`（`Windows` 为 `%USERPROFILE%\.config\ssh-mux\hosts.conf`，路径与依赖说明见 [Windows 说明](windows.md)），可通过环境变量 `SSH_MUX_CONFIG` 更改。优先使用 `host add`、`host edit` 和 `host remove` 管理主机，也可以手动编辑文件。
 
 下面的地址和登录信息都是示例，`<技能目录>` 指代本技能目录的实际绝对路径；`Windows` 没有 `bash` 时改用 `ssh-mux.bat`（写法见 [Windows 说明](windows.md)）：
 
@@ -54,9 +54,37 @@
 
 用传统 `scp` 经堡垒机传文件时，暂存主机和 `[local]` 仍要配置 `password`。说明见[使用 `scp`](transfers.md#使用-scp)。
 
-`host add` 只保存配置，不连接主机。别名已存在时，需要先删除再添加。如果其他主机的 `via` 引用了某个别名，脚本会拒绝删除该别名。删除配置不会断开已经建立的会话。
+`host add` 只保存配置，不连接主机。别名已存在时，用 [`host edit`](#修改主机) 修改，不必先删除。如果其他主机的 `via` 引用了某个别名，脚本会拒绝删除该别名。删除配置不会断开已经建立的会话。
 
 脚本保存配置时会将权限设为 `600`，即只有文件所有者可以读写。保存时会重写整个配置文件，原有注释会丢失。密码以明文保存，请勿把真实配置提交到公开仓库。
+
+### 修改主机
+
+`host edit` 只更新传入的字段，其余保持不变；校验失败时不写文件。密码不传则保留原值。
+
+```bash
+# 改端口和用户名
+"<技能目录>/ssh-mux.sh" host edit db --port 2222 --user root
+
+# 换密码；清除密码改用密钥认证
+"<技能目录>/ssh-mux.sh" host edit db --password 'new'
+"<技能目录>/ssh-mux.sh" host edit db --clear-password
+
+# 移除跳板、暂存主机、用户名路由；恢复默认端口和本机用户名
+"<技能目录>/ssh-mux.sh" host edit db --no-via
+"<技能目录>/ssh-mux.sh" host edit local --no-staging
+"<技能目录>/ssh-mux.sh" host edit db --no-routing
+"<技能目录>/ssh-mux.sh" host edit db --no-port --no-user
+
+# 代理：改为直连会同时清掉其余代理字段；--clear-proxy 清除全部代理字段
+"<技能目录>/ssh-mux.sh" host edit db --proxy direct
+"<技能目录>/ssh-mux.sh" host edit db --clear-proxy
+"<技能目录>/ssh-mux.sh" host edit db --proxy socks5 --proxy-host 127.0.0.1 --proxy-port 1080
+```
+
+只传 `--via` 不传 `--via-mode` 时沿用原来的模式（没有原值时为 `jump`）。从堡垒机换成标准跳板机时，要同时传 `--via-mode jump`。
+
+`state` 子命令输出 JSON，列出配置文件、主机和本机依赖，密码只报告是否已设置。DSH 设置页用它读取状态，命令行排查时也可以使用。
 
 ### 手动编辑配置
 
