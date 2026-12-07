@@ -14,6 +14,14 @@
 
 复杂或多行命令优先[从本地文件执行](../SKILL.md#从本地文件执行复杂命令)，省去调用时的外层转义。
 
+## 堡垒机与跳板排查
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `shell` 模式登录超时或通道关闭，输出尾部显示资产列表或要求输入编号 | 中转机登录后进入交互式菜单，没有进入可用 shell，脚本不会操作菜单。先运行 `list` 检查堡垒机条目是否带有 `routing=username`；若未配置且堡垒机支持 `<账号>/<目标IP>/any` 登录名路由，执行 `host edit <堡垒机> --routing username` 后重试。若堡垒机不支持该格式，向用户确认实际登录名格式或入口方式，再判断是否需要调整配置。 |
+| `jump` 模式报 `Administratively Prohibited` | 跳板机或堡垒机禁用了 TCP 端口转发（`AllowTcpForwarding no`）。改用 `shell` 模式；若该堡垒机直接登录会进入交互式菜单，同时在堡垒机上配置 `--routing username`。 |
+| 首次建连耗时较长或等待启动超时 | 多级链路或远端代理准备耗时较长，先查看 `.log` 定位停在哪一跳；需要查看终端收发原文时，临时设置 `SSH_MUX_DEBUG=1` 重试。 |
+
 ## 连接与终端机制
 
 `jump` 模式在 `Linux`/`macOS` 用 `ControlMaster` 建立后台 SSH 连接，后续 `ssh` 和 `scp` 通过本机的套接字（进程间通信接口）使用这条连接，无需重新认证。在 `Windows` 上（[Windows 说明](windows.md)）由连接守护进程持有 Paramiko 连接并每 30 秒保活，`via` 链在进程内转发，命令行用法相同。连接文件默认保存在 `/tmp/ssh-mux-<uid>/`（`Windows` 为 `%LOCALAPPDATA%\ssh-mux\run`），其中 `uid` 是当前本机用户的数字编号。该目录必须属于当前用户，权限为 `700`，不能是符号链接；`Windows` 目录私有性由 `ACL` 保证。

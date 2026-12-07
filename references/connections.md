@@ -17,19 +17,21 @@
 "<技能目录>/ssh-mux.sh" host add web --host 6.6.6.6 --user root --password 'xxx' \
         --via jump --via-mode jump
 
-# 堡垒机：通过登录名指定目标 IP
+# 堡垒机：通过登录名指定目标 IP，绕过交互式菜单
 "<技能目录>/ssh-mux.sh" host add bastion --host 2.2.2.2 --user T123456 \
         --password 'xxx' --routing username
 "<技能目录>/ssh-mux.sh" host add A --host 3.3.3.3 --user root --password 'xxx' \
         --via bastion --via-mode shell
 
-# 从 A 继续登录 B
+# 从 A 继续登录 B（A 登录后是普通 shell，不加 --routing）
 "<技能目录>/ssh-mux.sh" host add B --host 4.4.4.4 --user root --password 'xxx' \
         --via A --via-mode shell
 
 "<技能目录>/ssh-mux.sh" list
 "<技能目录>/ssh-mux.sh" host remove B
 ```
+
+仅在堡垒机支持 `<账号>/<目标IP>/any` 登录名路由时添加 `--routing username`。不配置 `--routing username` 时，`shell` 模式要求中转机登录后直接进入可用 shell，脚本不会操作交互式菜单。如果对话只给出堡垒机地址和账号、未说明登录方式，先向用户确认，或在直连进入菜单超时后执行 `host edit <堡垒机> --routing username` 重试。
 
 ### 密钥登录
 
@@ -90,7 +92,7 @@
 
 配置采用 `INI` 格式：每台主机占一个 `[别名]` 段，下面填写 `字段=值`。各字段的含义、默认值和完整示例统一放在 [hosts.conf.example](../hosts.conf.example) 中，手动编辑时查阅该文件。
 
-`routing=username` 适用于登录名格式为 `<账号>/<目标IP>/any` 的堡垒机。脚本先填写堡垒机密码，再根据目标机的提示填写用户名和密码。
+`routing=username` 适用于支持 `<账号>/<目标IP>/any` 登录名路由的堡垒机。脚本用该格式绕过堡垒机的交互式菜单直达目标主机，先填写堡垒机密码，再根据目标机的提示填写用户名和密码。未配置 `routing=username` 时，`shell` 模式要求中转机登录后直接进入可用 shell，脚本不会操作交互式菜单。
 
 密码中的 `%` 等特殊字符无需转义。手动编辑配置时，不要在密码后面添加行内注释，以免注释被当作密码的一部分。
 

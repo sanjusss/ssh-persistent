@@ -488,6 +488,139 @@ class PtySessionTest(unittest.TestCase):
         output, code = session.exec('printf "%s\\n" "$MUX_TEST_VALUE"', 6)
         self.assertEqual((output, code), ("hello world\n", 0))
 
+    def test_settle_timeout_appends_hint_for_menu_bastion(self):
+        menu = (
+            "import sys, time\n"
+            "print('=== 资产列表 ===\\n1) 192.0.2.10\\n请选择:', flush=True)\n"
+            "time.sleep(5)\n"
+        )
+        plan = [([sys.executable, "-c", menu], [])]
+        session = mux.PtySession(plan, lambda message: None)
+        session.settle_hints[0] = "提示：执行 host edit bastion --routing username"
+        self.addCleanup(session.close)
+        with mock.patch.object(mux._pty_module, "AUTH_STEP_TIMEOUT", 0.5):
+            with self.assertRaises(TimeoutError) as ctx:
+                session.start()
+        message = str(ctx.exception)
+        self.assertIn("请选择:", message)
+        self.assertIn("host edit bastion --routing username", message)
+
+    def test_settle_close_appends_hint_but_auth_failure_does_not(self):
+        disconnect = (
+            "import sys\n"
+            "print('请选择资产:', flush=True)\n"
+            "sys.stdin.readline()\n"
+        )
+        session = mux.PtySession([([sys.executable, "-c", disconnect], [])], lambda m: None)
+        session.settle_hints[0] = "提示：执行 host edit bastion --routing username"
+        self.addCleanup(session.close)
+        with self.assertRaises(ConnectionError) as ctx:
+            session.start()
+        self.assertIn("通道关闭", str(ctx.exception))
+        self.assertIn("host edit bastion --routing username", str(ctx.exception))
+
+        denied = "print('Permission denied', flush=True)\n"
+        session2 = mux.PtySession([([sys.executable, "-c", denied], [])], lambda m: None)
+        session2.settle_hints[0] = "提示：执行 host edit bastion --routing username"
+        self.addCleanup(session2.close)
+        with self.assertRaises(ConnectionError) as ctx2:
+            session2.start()
+        self.assertIn("登录失败", str(ctx2.exception))
+        self.assertNotIn("host edit bastion --routing username", str(ctx2.exception))
+
+
+class BastionRoutingVisibilityTest(unittest.TestCase):
+    @staticmethod
+    def config(entries):
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_dict(entries)
+        return cp
+
+    def test_list_displays_routing_field(self):
+        cp = self.config(
+            {
+                "bastion": {
+                    "host": "gate.invalid",
+                    "user": "T123",
+                    "routing": "username",
+                },
+                "a": {
+                    "host": "a.invalid",
+                    "user": "root",
+                    "via": "bastion",
+                    "via_mode": "shell",
+                },
+            }
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            mux.cmd_list(cp)
+        lines = out.getvalue().splitlines()
+        self.assertIn("routing=username", lines[0])
+        self.assertNotIn("routing=", lines[1])
+
+    def test_first_hop_settle_hint_matches_unrouted_shell_entry(self):
+        cp = self.config(
+            {
+                "bastion": {"host": "gate.invalid", "user": "T123"},
+                "a": {
+                    "host": "a.invalid",
+                    "user": "root",
+                    "via": "bastion",
+                    "via_mode": "shell",
+                },
+                "b": {
+                    "host": "b.invalid",
+                    "user": "root",
+                    "via": "a",
+                    "via_mode": "shell",
+                },
+            }
+        )
+        for alias in ("a", "b"):
+            hint = mux.first_hop_settle_hint(cp, alias)
+            self.assertIsNotNone(hint)
+            self.assertIn("host edit bastion --routing username", hint)
+        # 首跳走代理时 jump_socket 落在 bastion，仍给出提示
+        plan_same = [([], [], {"jump_socket": "bastion"}), ([], [], {})]
+        self.assertIsNotNone(mux.first_hop_settle_hint(cp, "a", plan_same))
+
+    def test_first_hop_settle_hint_skips_routed_bastion_and_jump_hop(self):
+        routed = self.config(
+            {
+                "bastion": {
+                    "host": "gate.invalid",
+                    "user": "T123",
+                    "routing": "username",
+                },
+                "a": {
+                    "host": "a.invalid",
+                    "user": "root",
+                    "via": "bastion",
+                    "via_mode": "shell",
+                },
+                "b": {
+                    "host": "b.invalid",
+                    "user": "root",
+                    "via": "a",
+                    "via_mode": "shell",
+                },
+            }
+        )
+        self.assertIsNone(mux.first_hop_settle_hint(routed, "a"))
+        self.assertIsNone(mux.first_hop_settle_hint(routed, "b"))
+
+        mixed = self.config(
+            {
+                "a": {"host": "a.invalid"},
+                "b": {"host": "b.invalid", "via": "a", "via_mode": "jump"},
+                "c": {"host": "c.invalid", "via": "b", "via_mode": "shell"},
+            }
+        )
+        self.assertIsNone(mux.first_hop_settle_hint(mixed, "c"))
+        plan_prefix = [([], [], {"jump_socket": "b"}), ([], [], {})]
+        self.assertIsNone(mux.first_hop_settle_hint(mixed, "c", plan_prefix))
+
 
 if __name__ == "__main__":
     unittest.main()

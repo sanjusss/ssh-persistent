@@ -288,15 +288,15 @@ window.__ModuleLoader__.load({
               onChange: (event) => setViaMode(event.target.value),
             },
             h('option', { value: 'jump' }, 'jump（标准 SSH 跳板）'),
-            h('option', { value: 'shell' }, 'shell（堡垒机交互终端）'))),
+            h('option', { value: 'shell' }, 'shell（终端逐跳登录，不选菜单）'))),
           h(Field, { label: '用户名路由' },
             h(Select, {
               value: routing,
               disabled: noRouting,
               onChange: (event) => setRouting(event.target.value),
             },
-            h('option', { value: '' }, '不使用'),
-            h('option', { value: 'username' }, 'username（堡垒机按登录名选择目标）'))),
+            h('option', { value: '' }, '不使用（登录后为普通 shell）'),
+            h('option', { value: 'username' }, 'username（<账号>/<目标IP>/any，绕过菜单）'))),
           h(Field, { label: '暂存主机（仅 local 段）' },
             h(Input, {
               value: staging,

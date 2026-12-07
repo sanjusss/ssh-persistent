@@ -582,10 +582,36 @@ def _facade():
     return types.SimpleNamespace(**globals())
 
 
+def first_hop_settle_hint(cp, alias, plan=None):
+    """入口主机经 `shell` 模式继续登录下一跳且未配 `routing=username` 时，给出排查提示。"""
+    chain = build_chain(cp, alias)
+    hops = shell_hops(chain)
+    if len(hops) < 2:
+        return None
+    entry, nxt = hops[0], hops[1]
+    if entry.via or nxt.via != entry.alias or nxt.via_mode != "shell":
+        return None
+    if plan:
+        meta0 = plan[0][2] if len(plan[0]) > 2 else {}
+        jump_socket = meta0.get("jump_socket")
+        if jump_socket and jump_socket != entry.alias:
+            return None
+    return (
+        f"提示：[{entry.alias}] 登录后未进入可用 shell。"
+        f"若 [{entry.alias}] 弹出交互式菜单，脚本不会操作菜单；"
+        f"若支持 <账号>/<目标IP>/any 登录名路由，请执行 "
+        f"`host edit {entry.alias} --routing username` 后重试"
+    )
+
+
 def new_session(plan, log, cp, alias):
     """创建终端会话：POSIX 启动 ssh 并接上伪终端；Windows 经 Paramiko 连到入口后打开 pty。"""
+    hint = first_hop_settle_hint(cp, alias, plan)
     if not IS_WINDOWS:
-        return PtySession(plan, log)
+        sess = PtySession(plan, log)
+        if hint:
+            sess.settle_hints[0] = hint
+        return sess
     meta0 = plan[0][2] if len(plan[0]) > 2 else {}
     # 终端开在首跳上：混合链先按标准跳板连到末节点（jump_socket），
     # 其余情况连到链上第一台；之后的跳板在它的终端里用 ssh 登录
@@ -596,7 +622,10 @@ def new_session(plan, log, cp, alias):
         conn.connect()
         return conn
 
-    return _win.session_class(_pty_module)(plan, log, connect)
+    sess = _win.session_class(_pty_module)(plan, log, connect)
+    if hint:
+        sess.settle_hints[0] = hint
+    return sess
 
 
 # ---------- 远端代理程序准备与资源归属 ----------
@@ -2190,7 +2219,8 @@ def cmd_list(cp):
             continue
         h = get_host(cp, alias)
         via = f"  via={h.via}({h.via_mode})" if h.via else ""
-        print(f"{alias}  {h.addr()}{via}{describe_proxy(cp, h)}")
+        routing = f"  routing={h.routing}" if h.routing else ""
+        print(f"{alias}  {h.addr()}{via}{routing}{describe_proxy(cp, h)}")
 
 
 # ---------- 设置页状态输出 ----------
@@ -3035,13 +3065,13 @@ def main():
             dest="via_mode",
             choices=["jump", "shell"],
             default=None,
-            help="配合 --via:jump=标准 SSH 跳板(默认),shell=堡垒机",
+            help="配合 --via:jump=标准 SSH 跳板(默认),shell=经终端逐跳登录(不操作交互式菜单)",
         )
         p.add_argument(
             "--routing",
             choices=["username"],
             default=None,
-            help="username：通过 <user>/<目标IP>/any 格式的登录名选择目标主机",
+            help="username：通过 <user>/<目标IP>/any 登录名绕过堡垒机菜单直达目标主机",
         )
         p.add_argument(
             "--proxy",

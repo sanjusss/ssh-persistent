@@ -17,10 +17,15 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 
 | 模式 | 使用场景 |
 | --- | --- |
-| `jump` | 直连，或支持 `ssh -J` 的标准跳板机；通过 SSH 的连接复用功能保持连接。 |
-| `shell` | 只允许交互式登录的堡垒机；后台进程保持终端，并逐层登录目标主机。 |
+| `jump` | 直连，或支持 `ssh -J` 的标准跳板机；通过 SSH 连接复用保持连接。 |
+| `shell` | 禁用了端口转发的跳板机或堡垒机；后台进程保持终端，并逐层登录目标主机。 |
 
 没有 `via` 时使用 `jump`；配置 `via` 后由 `via_mode` 指定，默认仍为 `jump`。
+
+`shell` 模式不会操作堡垒机的交互式菜单：
+
+- 登录后直接提供普通 shell 的中转机，只配置 `--via` 和 `--via-mode shell`。
+- 直接登录会弹出交互式菜单、且支持 `<账号>/<目标IP>/any` 登录名路由的堡垒机，必须在堡垒机节点配置 `--routing username`，让脚本绕过菜单直达目标主机。运行 `list` 时，已启用该选项的堡垒机会显示 `routing=username`。
 
 每台主机可配置 `proxy` 系列字段，让“上一节点 → 该主机”这一段经 `HTTP` 或 `SOCKS5` 代理连接，各段互不继承。配置字段、优先级和依赖要求见[主机与连接配置](references/connections.md#逐段代理)；远端终端段需要在起点主机运行代理程序（Python 3.4 或更新版本）。
 
@@ -33,7 +38,7 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 | 在 `Windows` 上运行、安装依赖或处理本地路径 | [Windows 运行说明](references/windows.md) |
 | 新增、修改或删除主机、配置跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 上传、下载文件或配置暂存主机 | [文件传输](references/transfers.md) |
-| 连接或代理失败、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |
+| 连接或代理失败、堡垒机超时、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |
 | 手动编辑配置、查询字段含义 | [hosts.conf.example](hosts.conf.example) |
 
 配置默认位于 `~/.config/ssh-mux/hosts.conf`。除非用户明确说明，否则不要指定其他配置文件，也不要把配置复制到临时目录。对话中提到服务器并给出具体连接方式时，用 `host add` 加入默认配置，后续任务直接复用。添加主机时，别名推荐使用完整 IP。修改已有主机用 `host edit`，只传要改的字段，不必先删除再添加。密钥登录的添加步骤见[密钥登录](references/connections.md#密钥登录)。密码以明文保存，请勿把真实配置提交到公开仓库。

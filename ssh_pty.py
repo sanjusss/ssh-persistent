@@ -70,6 +70,8 @@ class PtySession:
         self.after_start = None
         # 私有输入发送期间暂停终端数据记录，避免秘密进入日志
         self.log_hold = False
+        # 按登录步骤索引存放 `_settle` 超时/断连时的排查提示
+        self.settle_hints = {}
 
     def _write(self, data):
         while data:
@@ -137,7 +139,7 @@ class PtySession:
             self.buf = b""
             self._send_line(secret)
 
-    def _settle(self):
+    def _settle(self, settle_hint=None):
         """确认远程终端可以执行命令，然后关闭回显、提示符和颜色。
         登录后远程主机可能清空输入缓冲，因此反复发送打印标记的命令，
         直到收到标记。标记由 `printf` 拼接生成，输入命令中没有完整标记，
@@ -153,9 +155,20 @@ class PtySession:
             try:
                 self._wait_for(rx, 3)
                 break
-            except TimeoutError:
+            except TimeoutError as exc:
                 if time.time() > deadline:
+                    if settle_hint:
+                        raise TimeoutError(
+                            "{}；{}".format(exc, settle_hint)
+                        ) from None
                     raise
+            except ConnectionError as exc:
+                # 仅在菜单输入触发对端关闭通道时附带提示，保留认证失败原错误
+                if settle_hint and str(exc).startswith("通道关闭"):
+                    raise ConnectionError(
+                        "{}；{}".format(exc, settle_hint)
+                    ) from None
+                raise
         self._send_line("PS1=''")
         self._send_line("export TERM=dumb")
         time.sleep(0.2)
@@ -209,8 +222,8 @@ class PtySession:
         self._spawn(args)
         try:
             self._authenticate(auth)
-            self._settle()
-            for step in self.plan[1:]:
+            self._settle(self.settle_hints.get(0))
+            for idx, step in enumerate(self.plan[1:], 1):
                 args, auth = step[0], step[1]
                 meta = step[2] if len(step) > 2 else {}
                 # 在该节点终端执行下一步前，先按 meta 准备（如远端代理程序）
@@ -220,7 +233,7 @@ class PtySession:
                 # 替换中转 shell；内层 SSH 退出时整条终端链关闭，不能退回上一跳。
                 self._send_line("exec " + " ".join(shlex.quote(a) for a in args))
                 self._authenticate(auth)
-                self._settle()
+                self._settle(self.settle_hints.get(idx))
         except Exception:
             self.close()
             raise
