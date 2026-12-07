@@ -591,6 +591,11 @@ window.__ModuleLoader__.load({
       return warnings
     }
 
+    /** 侧边栏面板入口：主区域显示完整页面。 */
+    function SshPage() {
+      return h('div', { style: styles.pageScroll }, h(SshPanel))
+    }
+
     function SettingsIcon(props) {
       const size = props && props.size ? props.size : 18
       return h('svg', {
@@ -626,6 +631,13 @@ window.__ModuleLoader__.load({
     }
 
     const styles = {
+      pageScroll: {
+        flex: 1,
+        minHeight: 0,
+        overflow: 'auto',
+        boxSizing: 'border-box',
+        background: 'var(--dsw-alias-bg-base)',
+      },
       page: {
         display: 'flex',
         flexDirection: 'column',
@@ -633,6 +645,7 @@ window.__ModuleLoader__.load({
         padding: '20px 24px 32px',
         color: 'var(--dsw-alias-label-primary)',
         maxWidth: 1080,
+        margin: '0 auto',
       },
       header: {
         display: 'flex',
@@ -818,6 +831,19 @@ window.__ModuleLoader__.load({
           id: 'ssh-persistent',
           order: 40,
         }, SettingsIcon))
+
+        // 侧边栏全局入口：图标进 sidebar.panellist，页面进 main，两者用同一个 id。
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'ssh-persistent',
+          order: 20,
+          label: () => 'SSH 长连接',
+        }, SettingsIcon))
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'ssh-persistent',
+        }, SshPage))
       },
     }
   },
