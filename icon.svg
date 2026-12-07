@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="SSH persistent connections">
+  <rect x="6" y="10" width="52" height="44" rx="8" fill="#1f2937"/>
+  <rect x="6" y="10" width="52" height="9" rx="8" fill="#374151"/>
+  <circle cx="14" cy="14.5" r="1.6" fill="#f87171"/>
+  <circle cx="20" cy="14.5" r="1.6" fill="#fbbf24"/>
+  <circle cx="26" cy="14.5" r="1.6" fill="#34d399"/>
+  <path d="M18 30l7 7-7 7" fill="none" stroke="#93c5fd" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M31 44h13" fill="none" stroke="#e5e7eb" stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,6 @@
+# dsh-ssh-persistent 的插件层：注册内置技能与设置页。
+# 行名必须等于包名，客户端模块按这个 specifier 挂载。
+- insert:
+    - id: ssh-persistent
+      name: 'dsh-ssh-persistent'
+      config: {}

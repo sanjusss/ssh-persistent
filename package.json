@@ -1,0 +1,51 @@
+{
+  "name": "dsh-ssh-persistent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SSH persistent connections: bundled skill and a host settings page for the ssh-mux helper.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "docs",
+    "icon.svg",
+    "SKILL.md",
+    "README.md",
+    "references",
+    "hosts.conf.example",
+    "ssh-mux.py",
+    "ssh-mux.sh",
+    "ssh-mux.bat",
+    "ssh_hybrid.py",
+    "ssh_proxy.py",
+    "ssh_pty.py",
+    "ssh_transfer.py",
+    "ssh_win.py",
+    "ssh_worker.py"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SSH persistent connections",
+    "description": "Bundles the ssh-mux skill and adds a host settings page for direct, jump-host, and bastion connections, including per-segment proxies.",
+    "detail": "docs/DETAIL.md"
+  }
+}
