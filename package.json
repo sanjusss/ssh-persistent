@@ -34,6 +34,9 @@
     "ssh_worker.py"
   ],
   "dsh": {
+    "engines": {
+      "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -43,6 +46,14 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-settings"
       ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.2-rc.1 <0.3.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": {
+      "optional": true
     }
   },
   "engines": {

@@ -57,6 +57,17 @@ cd ssh-persistent
 
 运行 `python3 -m unittest discover -s tests -v`。测试使用临时目录、本地 shell 和模拟连接；旧传输测试使用本机 `scp`，新传输测试使用不含 `scp` 的工具路径。测试不读取真实主机配置或连接远程服务器。依赖 POSIX 模拟程序的测试在 Windows 上自动跳过，Windows 原生后端由 `tests/test_windows.py`（内置假 SSH 服务器）覆盖。设置 `SSH_MUX_IT_HOST`、`SSH_MUX_IT_USER`、`SSH_MUX_IT_PASSWORD`（可选 `SSH_MUX_IT_PORT`）后，`tests/test_integration_windows.py` 会对真实服务器做集成验证，远端只在 `/tmp` 下建临时目录。
 
+## 支持的 DeepSeek Harness 版本
+
+作为 DeepSeek Harness 插件安装时，支持的 `dsh` 版本是 `>=0.2.2-rc.1 <0.3.0-0`。该范围写在 `package.json` 的两处，内容一致，因为读取方不同：
+
+- `dsh.engines.dsh`：插件市场读取，用于在列表中显示并判断兼容性。
+- `peerDependencies["@deepseek-ai/dsh"]`：Harness 在加载插件前读取。同时用 `peerDependenciesMeta` 把它标为可选，安装时不会去 registry 拉取宿主包。
+
+当前开发和验证使用的是 `0.2.2-rc.5`。更早的版本线没有验证，因此没有写进范围；要支持新的发布线时，同时修改这两处。
+
+只把本目录当技能复制到 `~/.agents/skills/` 使用，不受这个范围限制：技能本身只依赖 Python 和系统 `ssh`，见上文运行环境说明。
+
 ## 许可证
 
 采用 `MIT` 许可证，见 [LICENSE](LICENSE)。
