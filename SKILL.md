@@ -15,6 +15,10 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 
 `Windows` 原生运行：需要 Python 3.10 或更新版本和 `Paramiko`（`python -m pip install paramiko`），不需要 `WSL`、`ssh`、`sshpass` 或 `scp`。有 `bash`（`Git Bash` 等）时使用 `ssh-mux.sh`，否则使用 `ssh-mux.bat`，命令参数相同（`cmd`/`PowerShell` 的引号写法差异见 Windows 运行说明）。在 `Windows` 上操作前，先读 [Windows 运行说明](references/windows.md)。
 
+运行本工具需要三项工作区外的权限：出站网络、读写默认配置目录（`~/.config/ssh-mux/`，`Windows` 为 `%USERPROFILE%\.config\ssh-mux\`），以及读写运行目录（`/tmp/ssh-mux-<uid>/`，`Windows` 为 `%LOCALAPPDATA%\ssh-mux\run`）并保留后台守护进程。
+
+执行 `host add`、`connect` 或 `exec` 遇到 `Operation not permitted` 等沙箱拦截时，客户端支持提权审批的直接申请在沙箱外运行。无法放行网络或目录权限时，一次性说明这些限制并交由用户在本机终端处理，禁止将含明文密码的配置改写到当前项目目录。
+
 | 模式 | 使用场景 |
 | --- | --- |
 | `jump` | 直连，或支持 `ssh -J` 的标准跳板机；通过 SSH 连接复用保持连接。 |
@@ -26,6 +30,7 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 
 - 登录后直接提供普通 shell 的中转机，只配置 `--via` 和 `--via-mode shell`。
 - 直接登录会弹出交互式菜单、且支持 `<账号>/<目标IP>/any` 登录名路由的堡垒机，必须在堡垒机节点配置 `--routing username`，让脚本绕过菜单直达目标主机。运行 `list` 时，已启用该选项的堡垒机会显示 `routing=username`。
+- 仅提供交互式菜单、不支持 `<账号>/<目标IP>/any` 路由的堡垒机，本工具无法自动登录。
 
 每台主机可配置 `proxy` 系列字段，让“上一节点 → 该主机”这一段经 `HTTP` 或 `SOCKS5` 代理连接，各段互不继承。配置字段、优先级和依赖要求见[主机与连接配置](references/connections.md#逐段代理)；远端终端段需要在起点主机运行代理程序（Python 3.4 或更新版本）。
 
@@ -38,17 +43,18 @@ Linux 和 `macOS` 需要 Python 3.7 或更新版本，以及 `ssh`；默认文�
 | 在 `Windows` 上运行、安装依赖或处理本地路径 | [Windows 运行说明](references/windows.md) |
 | 新增、修改或删除主机、配置跳板机、堡垒机或逐段代理 | [主机与连接配置](references/connections.md) |
 | 上传、下载文件或配置暂存主机 | [文件传输](references/transfers.md) |
-| 连接或代理失败、堡垒机超时、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |
+| 连接或代理失败、沙箱权限拦截、堡垒机超时、会话无响应，或调整环境变量 | [连接排查与运行机制](references/troubleshooting.md) |
 | 手动编辑配置、查询字段含义 | [hosts.conf.example](hosts.conf.example) |
 
-配置默认位于 `~/.config/ssh-mux/hosts.conf`。除非用户明确说明，否则不要指定其他配置文件，也不要把配置复制到临时目录。对话中提到服务器并给出具体连接方式时，用 `host add` 加入默认配置，后续任务直接复用。添加主机时，别名推荐使用完整 IP。修改已有主机用 `host edit`，只传要改的字段，不必先删除再添加。密钥登录的添加步骤见[密钥登录](references/connections.md#密钥登录)。密码以明文保存，请勿把真实配置提交到公开仓库。
+配置默认位于 `~/.config/ssh-mux/hosts.conf`。除非用户明确说明，否则使用该默认路径，禁止把配置改写到项目目录或临时目录。配置文件尚不存在时，执行 `host add` 会自动创建目录和文件。对话中给出主机或堡垒机的连接信息时，直接通过 `host add` 写入配置，再用 `connect` 或 `exec` 验证，不要绕开工具单独探测端口。添加主机时，别名推荐使用完整 IP；修改已有主机用 `host edit`，只传要改的字段。跳板机、堡垒机、密钥登录与逐段代理的配置步骤见[主机与连接配置](references/connections.md)。密码以明文保存，请勿把真实配置提交到公开仓库。
 
 ## 执行命令
 
 每次在当前工作目录直接用绝对路径调用本技能目录中的 `ssh-mux.sh`，路径含空格时加双引号。保持当前工作目录不变，让 `--file`、`push` 和 `pull` 正确解析本地相对路径。各次命令调用在独立 shell 中运行，直接写完整路径，避免依赖跨命令变量。下文的 `<技能目录>` 指代本 `SKILL.md` 所在目录，`A`、`B` 是已配置的主机别名：
 
 ```bash
-"<技能目录>/ssh-mux.sh" list
+"<技能目录>/ssh-mux.sh" list                              # 查看已配置主机
+"<技能目录>/ssh-mux.sh" host add A --host 3.3.3.3 --user root --password 'xxx'  # 首次使用自动创建配置
 "<技能目录>/ssh-mux.sh" connect A                         # 提前连接，已有连接时跳过
 "<技能目录>/ssh-mux.sh" exec A 'uptime'                   # 未连接时自动登录
 "<技能目录>/ssh-mux.sh" exec A --timeout 300 'some-command'

@@ -132,12 +132,18 @@ def runtime_dir():
     if IS_WINDOWS:
         return _win.runtime_dir()  # 私有性由 ACL 保证
     path = os.path.join(SOCKET_DIR, f"ssh-mux-{os.getuid()}")
-    os.makedirs(SOCKET_DIR, exist_ok=True)
     try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    info = os.lstat(path)
+        os.makedirs(SOCKET_DIR, exist_ok=True)
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        info = os.lstat(path)
+    except PermissionError as exc:
+        die(
+            f"无法访问运行目录 {path}（{exc.strerror or exc}）："
+            "当前环境可能受沙箱限制，请在沙箱外执行或放行该目录权限"
+        )
     if (
         not stat.S_ISDIR(info.st_mode)
         or info.st_uid != os.getuid()
@@ -182,7 +188,10 @@ class Host:
 
 def load_config():
     if not os.path.isfile(CONFIG_PATH):
-        die(f"配置文件不存在: {CONFIG_PATH}(格式参考同目录的 `hosts.conf.example`)")
+        die(
+            f"配置文件不存在: {CONFIG_PATH}（首次使用可直接执行 `host add` 自动创建，"
+            "或参考同目录的 `hosts.conf.example`）"
+        )
     cp = configparser.ConfigParser(
         interpolation=None
     )  # 禁用变量替换，保留密码中的 % 字符
@@ -2395,10 +2404,18 @@ def load_config_for_edit():
 
 
 def save_config(cp):
-    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding=CONFIG_ENCODING, newline="\n") as f:
-        cp.write(f)
-    os.chmod(CONFIG_PATH, 0o600)  # 里面有明文密码,只允许属主读写
+    config_dir = os.path.dirname(CONFIG_PATH)
+    try:
+        if config_dir:
+            os.makedirs(config_dir, exist_ok=True)
+        with open(CONFIG_PATH, "w", encoding=CONFIG_ENCODING, newline="\n") as f:
+            cp.write(f)
+        os.chmod(CONFIG_PATH, 0o600)  # 里面有明文密码,只允许属主读写
+    except PermissionError as exc:
+        die(
+            f"无法写入配置文件 {CONFIG_PATH}（{exc.strerror or exc}）："
+            "当前环境可能受沙箱限制，请在沙箱外执行或放行该路径权限"
+        )
 
 
 def _check_staging(cp, alias, staging):

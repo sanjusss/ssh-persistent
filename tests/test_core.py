@@ -97,6 +97,19 @@ class IsolatedRuntimeTest(unittest.TestCase):
             with self.assertRaises((SystemExit, OSError, RuntimeError)):
                 mux.runtime_dir()
 
+    def test_runtime_directory_permission_error_reports_sandbox_hint(self):
+        err = io.StringIO()
+        with mock.patch.object(
+            mux.os, "mkdir", side_effect=PermissionError(1, "Operation not permitted")
+        ):
+            with mock.patch("sys.stderr", err):
+                with self.assertRaises(SystemExit):
+                    mux.runtime_dir()
+        message = err.getvalue()
+        self.assertIn("无法访问运行目录", message)
+        self.assertIn("Operation not permitted", message)
+        self.assertIn("沙箱", message)
+
     def test_legacy_shared_socket_cannot_impersonate_daemon(self):
         # 模拟另一用户预先占用旧版可预测路径，并伪造成功回复。
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

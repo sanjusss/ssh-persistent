@@ -4,7 +4,7 @@
 
 ## 添加主机
 
-配置文件默认位于 `~/.config/ssh-mux/hosts.conf`（`Windows` 为 `%USERPROFILE%\.config\ssh-mux\hosts.conf`，路径与依赖说明见 [Windows 说明](windows.md)），可通过环境变量 `SSH_MUX_CONFIG` 更改。优先使用 `host add`、`host edit` 和 `host remove` 管理主机，也可以手动编辑文件。
+配置文件默认位于 `~/.config/ssh-mux/hosts.conf`（`Windows` 为 `%USERPROFILE%\.config\ssh-mux\hosts.conf`，路径与依赖说明见 [Windows 说明](windows.md)），可通过环境变量 `SSH_MUX_CONFIG` 更改。配置文件不存在时，执行 `host add` 会自动创建目录和文件。优先使用 `host add`、`host edit` 和 `host remove` 管理主机，也可以手动编辑文件。
 
 下面的地址和登录信息都是示例，`<技能目录>` 指代本技能目录的实际绝对路径；`Windows` 没有 `bash` 时改用 `ssh-mux.bat`（写法见 [Windows 说明](windows.md)）：
 
@@ -31,7 +31,13 @@
 "<技能目录>/ssh-mux.sh" host remove B
 ```
 
-仅在堡垒机支持 `<账号>/<目标IP>/any` 登录名路由时添加 `--routing username`。不配置 `--routing username` 时，`shell` 模式要求中转机登录后直接进入可用 shell，脚本不会操作交互式菜单。如果对话只给出堡垒机地址和账号、未说明登录方式，先向用户确认，或在直连进入菜单超时后执行 `host edit <堡垒机> --routing username` 重试。
+`routing=username` 仅适用于支持 `<账号>/<目标IP>/any` 登录名路由的堡垒机。未配置 `--routing username` 时，`shell` 模式要求中转机登录后直接进入可用 shell，脚本不会操作交互式菜单。
+
+对话只给出堡垒机和目标机的地址与凭据、未说明登录界面时，按以下顺序处理：
+
+1. 先按普通 `shell` 链路执行 `host add` 添加堡垒机（不加 `--routing`）和目标主机（`--via <堡垒机> --via-mode shell`），再执行 `connect` 验证。`host add` 只保存配置，不发起登录。
+2. 若登录超时或输出尾部出现资产菜单，执行 `host edit <堡垒机> --routing username` 后重试 `connect`。
+3. 若用户已说明该堡垒机登录后显示交互式菜单，直接启用 `--routing username` 试连（或请用户验证 `ssh '<堡垒机账号>/<目标IP>/any'@<堡垒机地址>` 能否直达目标机）。该格式仍无法登录时，说明该堡垒机不支持本工具的用户名路由，直接告知限制并停止继续配置。
 
 ### 密钥登录
 

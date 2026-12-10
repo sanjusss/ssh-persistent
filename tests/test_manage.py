@@ -164,6 +164,31 @@ class ManageCommandTest(unittest.TestCase):
         self.assertIsInstance(environment["venv"], bool)
         self.assertIn("paramiko", environment)
 
+    def test_list_missing_config_guides_host_add(self):
+        self.config.unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                self.invoke("list")
+        message = err.getvalue()
+        self.assertIn("配置文件不存在", message)
+        self.assertIn("host add", message)
+
+    def test_save_config_permission_error_reports_sandbox_hint(self):
+        err = io.StringIO()
+        with mock.patch.object(
+            mux.os,
+            "makedirs",
+            side_effect=PermissionError(1, "Operation not permitted"),
+        ):
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit):
+                    self.invoke("host", "add", "web", "--host", "web.invalid")
+        message = err.getvalue()
+        self.assertIn("无法写入配置文件", message)
+        self.assertIn("Operation not permitted", message)
+        self.assertIn("沙箱", message)
+
 
 if __name__ == "__main__":
     unittest.main()
