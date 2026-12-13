@@ -2,8 +2,8 @@
  * dsh-ssh-persistent 的 Client 半部分：设置页。
  *
  * 同一份面板注册到两个位置：
- * - `settings.plugins.tab`：Plugins 设置区里的一个页签
  * - `settings.section`：顶层设置页的一个分区（带导航图标）
+ * - `sidebar.panellist` + `main`：侧边栏入口，点击后在中间区域显示
  *
  * 数据与写入都通过 Host 的 `/api/ssh-persistent` 路由转给 `ssh-mux.py`。
  */
@@ -812,13 +812,6 @@ window.__ModuleLoader__.load({
       name: 'dsh-ssh-persistent',
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-          name: 'settings.plugins.tab',
-          id: 'ssh-persistent',
-          order: 30,
-          label: () => 'SSH 长连接',
-        }, SshPanel))
-
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'ssh-persistent',

@@ -1,6 +1,6 @@
 {
   "name": "dsh-ssh-persistent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "SSH persistent connections: bundled skill and a host settings page for the ssh-mux helper.",
   "type": "module",
@@ -34,9 +34,6 @@
     "ssh_worker.py"
   ],
   "dsh": {
-    "engines": {
-      "dsh": ">=0.2.2-rc.1 <0.3.0-0"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -49,7 +46,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "@deepseek-ai/dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh": {
@@ -57,6 +54,7 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   }
 }

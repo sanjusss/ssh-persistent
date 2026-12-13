@@ -59,12 +59,12 @@ cd ssh-persistent
 
 ## 支持的 DeepSeek Harness 版本
 
-作为 DeepSeek Harness 插件安装时，支持的 `dsh` 版本是 `>=0.2.2-rc.1 <0.3.0-0`。该范围写在 `package.json` 的两处，内容一致，因为读取方不同：
+作为 DeepSeek Harness 插件安装时，支持的 `dsh` 版本是 `>=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`。该范围写在 `package.json` 的两处，内容一致，因为读取方不同：
 
-- `dsh.engines.dsh`：插件市场读取，用于在列表中显示并判断兼容性。
-- `peerDependencies["@deepseek-ai/dsh"]`：Harness 在加载插件前读取。同时用 `peerDependenciesMeta` 把它标为可选，安装时不会去 registry 拉取宿主包。
+- `engines.dsh`：Harness 在加载插件前读取。有这一项时以它为准，宿主会忽略 `peerDependencies` 里的要求；插件市场也优先读它。
+- `peerDependencies["@deepseek-ai/dsh"]`：没有 `engines.dsh` 时的回退依据，安装阶段的 peer 检查也看它。同时用 `peerDependenciesMeta` 把它标为可选，安装时不会去 registry 拉取宿主包。
 
-当前开发和验证使用的是 `0.2.2-rc.5`。更早的版本线没有验证，因此没有写进范围；要支持新的发布线时，同时修改这两处。
+当前验证使用的是 `0.3.0-rc.1`；`0.2.2` 线验证到 `0.2.2-rc.5`。更早的版本线没有验证，因此没有写进范围；要支持新的发布线时，同时修改这两处。
 
 只把本目录当技能复制到 `~/.agents/skills/` 使用，不受这个范围限制：技能本身只依赖 Python 和系统 `ssh`，见上文运行环境说明。
 
